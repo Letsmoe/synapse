@@ -20,7 +20,7 @@ class GameEngineTest {
         val engine = startedEngine(tapNote(1, 2.0, x = 0.3))
 
         engine.update(2.01, 0.016)
-        engine.pressPointer(1, 0.3)
+        engine.pressPointer(1, 0.3, 0.5)
 
         assertEquals(1, engine.state.perfects)
         assertEquals(1, listener.judgments.size)
@@ -32,7 +32,7 @@ class GameEngineTest {
         val engine = startedEngine(tapNote(1, 2.0, x = 0.1), tapNote(2, 2.0, x = 0.9))
 
         engine.update(2.0, 0.016)
-        engine.pressPointer(1, 0.85)
+        engine.pressPointer(1, 0.85, 0.5)
 
         assertEquals(2, listener.judgments.single().noteId)
     }
@@ -42,7 +42,7 @@ class GameEngineTest {
         val engine = startedEngine(tapNote(1, 2.0, x = 0.5))
 
         engine.update(1.7, 0.016)
-        engine.pressPointer(1, 0.5)
+        engine.pressPointer(1, 0.5, 0.5)
 
         assertEquals(0, listener.judgments.size)
     }
@@ -63,7 +63,7 @@ class GameEngineTest {
         val engine = startedEngine(holdNote(1, 2.0, 1.0))
 
         engine.update(2.0, 0.016)
-        engine.pressPointer(1, 0.5)
+        engine.pressPointer(1, 0.5, 0.5)
         engine.update(2.5, 0.016)
         engine.update(3.0, 0.016)
         engine.releasePointer(1)
@@ -78,7 +78,7 @@ class GameEngineTest {
         val engine = startedEngine(holdNote(1, 2.0, 1.0))
 
         engine.update(2.0, 0.016)
-        engine.pressPointer(1, 0.5)
+        engine.pressPointer(1, 0.5, 0.5)
         engine.update(2.4, 0.016)
         engine.releasePointer(1)
 
@@ -90,9 +90,9 @@ class GameEngineTest {
     fun aHeldFingerNearAChainNodeClaimsItWithoutAFreshPress() {
         val engine = startedEngine(chainNote(1, listOf(2.0, 2.5), listOf(0.3, 0.4)))
 
-        engine.pressPointer(1, 0.3)
+        engine.pressPointer(1, 0.3, 0.5)
         engine.update(2.0, 0.016)
-        engine.movePointer(1, 0.4)
+        engine.movePointer(1, 0.4, 0.5)
         engine.update(2.5, 0.016)
 
         assertEquals(2, listener.judgments.size)
@@ -103,7 +103,7 @@ class GameEngineTest {
     fun aFingerFarFromAChainNodeDoesNotClaimIt() {
         val engine = startedEngine(chainNote(1, listOf(2.0), listOf(0.1)))
 
-        engine.pressPointer(1, 0.9)
+        engine.pressPointer(1, 0.9, 0.5)
         engine.update(2.0, 0.016)
 
         assertEquals(0, listener.judgments.size)
@@ -150,7 +150,7 @@ class GameEngineTest {
     fun resetRestoresNotesAndScore() {
         val engine = startedEngine(tapNote(1, 1.0))
         engine.update(1.0, 0.016)
-        engine.pressPointer(1, 0.5)
+        engine.pressPointer(1, 0.5, 0.5)
 
         engine.reset()
 
@@ -165,7 +165,7 @@ class GameEngineTest {
         val engine = startedEngine(tapNote(1, 1.0))
 
         engine.update(1.0, 0.016)
-        engine.pressPointer(1, 0.5)
+        engine.pressPointer(1, 0.5, 0.5)
         engine.update(1.01, 0.016)
         val firstShake = engine.appliedShakeMagnitude
         engine.update(1.5, 0.5)
@@ -173,5 +173,83 @@ class GameEngineTest {
 
         assertEquals(7.0, firstShake, 1e-9)
         assertEquals(0.0, engine.appliedShakeMagnitude)
+    }
+
+    @Test
+    fun aTapFarFromEveryNoteInXIsIgnored() {
+        val engine = startedEngine(tapNote(1, 2.0, x = 0.2))
+
+        engine.update(2.0, 0.016)
+        engine.pressPointer(1, 0.6, 0.5)
+
+        assertEquals(0, listener.judgments.size)
+    }
+
+    @Test
+    fun aFlickScoresOnlyOnceTheFingerSwipes() {
+        val engine = startedEngine(flickNote(1, 2.0, x = 0.5))
+
+        engine.update(2.0, 0.016)
+        engine.pressPointer(1, 0.5, 0.5)
+        assertEquals(0, listener.judgments.size)
+
+        engine.movePointer(1, 0.5, 0.45)
+
+        assertEquals(JudgmentResult.Perfect, listener.judgments.single().result)
+    }
+
+    @Test
+    fun aFlickIsGradedByWhenItWasPressed() {
+        val engine = startedEngine(flickNote(1, 2.0, x = 0.5))
+
+        engine.update(2.0, 0.016)
+        engine.pressPointer(1, 0.5, 0.5)
+        engine.update(2.2, 0.016)
+        engine.movePointer(1, 0.56, 0.5)
+
+        assertEquals(JudgmentResult.Perfect, listener.judgments.single().result)
+    }
+
+    @Test
+    fun releasingAFlickWithoutSwipingMissesIt() {
+        val engine = startedEngine(flickNote(1, 2.0, x = 0.5))
+
+        engine.update(2.0, 0.016)
+        engine.pressPointer(1, 0.5, 0.5)
+        engine.movePointer(1, 0.51, 0.5)
+        engine.releasePointer(1)
+
+        assertEquals(JudgmentResult.Miss, listener.judgments.single().result)
+    }
+
+    @Test
+    fun aFlickHeldStillMissesAfterTheSwipeWindow() {
+        val engine = startedEngine(flickNote(1, 2.0, x = 0.5))
+
+        engine.update(2.0, 0.016)
+        engine.pressPointer(1, 0.5, 0.5)
+        engine.update(2.25, 0.016)
+        assertEquals(0, listener.judgments.size)
+
+        engine.update(2.35, 0.016)
+
+        assertEquals(JudgmentResult.Miss, listener.judgments.single().result)
+    }
+
+    @Test
+    fun notesPastTheChartLengthAreStillJudgedBeforeFinishing() {
+        val chart = chartWith(listOf(tapNote(1, 5.2)), listOf(singlePage()), lengthSeconds = 5.0)
+        val engine = GameEngine(chart, listener)
+        engine.start()
+
+        engine.update(5.2, 0.016)
+        engine.pressPointer(1, 0.5, 0.5)
+        engine.update(5.9, 0.016)
+        assertFalse(engine.state.finished)
+
+        engine.update(5.95, 0.016)
+
+        assertEquals(1, engine.state.perfects)
+        assertTrue(engine.state.finished)
     }
 }

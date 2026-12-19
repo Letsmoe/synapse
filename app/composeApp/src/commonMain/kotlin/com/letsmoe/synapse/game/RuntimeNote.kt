@@ -36,6 +36,9 @@ class RuntimeNote(
     /** Timing grade of the hold's head press, banked until the tail completes. */
     var holdHeadResult: JudgmentResult? = null
 
+    /** Set while a finger pressed this flick in time but has not swiped yet. */
+    var flickPending = false
+
     /** Index of the next unjudged chain node. */
     var nextChainNodeIndex = 0
 

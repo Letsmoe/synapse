@@ -24,6 +24,14 @@ class JudgmentSystem(
         return result
     }
 
+    fun missNote(note: RuntimeNote) {
+        if (note.isResolved) {
+            return
+        }
+        note.missed = true
+        applyResult(JudgmentResult.Miss, note.x, note.positionY, note)
+    }
+
     fun judgeChainNode(note: RuntimeNote, elapsedSeconds: Double): Boolean {
         val node = note.nextChainNode
         if (node == null || node.judged) {
@@ -116,6 +124,9 @@ class JudgmentSystem(
     }
 
     private fun checkTapMiss(note: RuntimeNote, elapsedSeconds: Double) {
+        if (note.flickPending) {
+            return
+        }
         if (elapsedSeconds > note.timeSeconds + JudgmentWindows.BAD_SECONDS) {
             note.missed = true
             applyResult(JudgmentResult.Miss, note.x, note.positionY, note)

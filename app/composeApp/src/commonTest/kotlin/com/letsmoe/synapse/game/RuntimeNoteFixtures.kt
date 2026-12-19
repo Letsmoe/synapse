@@ -28,6 +28,10 @@ fun tapNote(id: Int, seconds: Double, x: Double = 0.5): ChartNote {
     return ChartNote(id, NoteType.Tap, (seconds * TICKS_PER_SECOND).toInt(), 0, x, emptyList())
 }
 
+fun flickNote(id: Int, seconds: Double, x: Double = 0.5): ChartNote {
+    return ChartNote(id, NoteType.Flick, (seconds * TICKS_PER_SECOND).toInt(), 0, x, emptyList())
+}
+
 fun holdNote(id: Int, startSeconds: Double, lengthSeconds: Double, x: Double = 0.5): ChartNote {
     return ChartNote(
         id,

@@ -3,13 +3,15 @@ package com.letsmoe.synapse.game
 import com.letsmoe.synapse.chart.Chart
 import com.letsmoe.synapse.chart.NoteType
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 
 /**
  * Rhythm game rules, independent of rendering, audio and input sources.
  *
  * The host drives it with song time ([update]) and pointer events in
- * normalised playfield x (0 = left edge, 1 = right edge), and reads
+ * normalised playfield coordinates (x: 0 = left edge, 1 = right edge;
+ * y: 0 = top, 1 = bottom), and reads
  * [state], [visibleNotes] and [appliedShakeMagnitude] to draw a frame.
  *
  * [chainTouchRadius] is how close, in normalised x, a held finger must be to
@@ -27,10 +29,14 @@ class GameEngine(
     private val pointers = PointerTracker()
     private val judgment = JudgmentSystem(state, ::handleJudgment)
     private val heldNoteIdsByPointer = mutableMapOf<Long, Int>()
+    private val pendingFlicksByPointer = mutableMapOf<Long, PendingFlick>()
     private var pendingShakeMagnitude = 0.0
 
     var notes: List<RuntimeNote> = buildRuntimeNotes(chart, timing)
         private set
+
+    /** Song time at which the game ends: after the chart and after every note's miss window. */
+    private var finishSeconds = finishSecondsOf(notes)
 
     /** Notes inside the approach window as of the last [update]. */
     var visibleNotes: List<RuntimeNote> = emptyList()
@@ -48,6 +54,8 @@ class GameEngine(
         notes = buildRuntimeNotes(chart, timing)
         visibleNotes = emptyList()
         heldNoteIdsByPointer.clear()
+        pendingFlicksByPointer.clear()
+        finishSeconds = finishSecondsOf(notes)
         pointers.clear()
         state.reset()
         judgment.reset()
@@ -80,7 +88,7 @@ class GameEngine(
             return
         }
         state.elapsedSeconds = songTimeSeconds
-        if (songTimeSeconds >= chart.length + FINISH_GRACE_SECONDS) {
+        if (songTimeSeconds >= finishSeconds) {
             state.finished = true
             listener.onFinish()
             return
@@ -94,23 +102,26 @@ class GameEngine(
         visibleNotes = notes.filter { note -> isVisible(note, songTimeSeconds) }
 
         judgeChainNodesUnderPointers(songTimeSeconds)
+        expireStaleFlicks(songTimeSeconds)
         judgment.checkMisses(notes, songTimeSeconds)
         updateShake(frameSeconds)
     }
 
-    fun pressPointer(pointerId: Long, x: Double) {
+    fun pressPointer(pointerId: Long, x: Double, y: Double) {
         pointers.press(pointerId, x)
-        handlePress(x, pointerId)
+        handlePress(x, y, pointerId)
     }
 
-    fun movePointer(pointerId: Long, x: Double) {
+    fun movePointer(pointerId: Long, x: Double, y: Double) {
         pointers.move(pointerId, x)
+        completeFlickIfSwiped(pointerId, x, y)
     }
 
     fun releasePointer(pointerId: Long) {
         if (!pointers.release(pointerId)) {
             return
         }
+        abandonFlick(pointerId)
         handleRelease(pointerId)
     }
 
@@ -120,7 +131,7 @@ class GameEngine(
         listener.onStateChange()
     }
 
-    private fun handlePress(touchX: Double, pointerId: Long) {
+    private fun handlePress(touchX: Double, touchY: Double, pointerId: Long) {
         val note = findBestNoteForPress(touchX)
         if (note == null) {
             return
@@ -129,6 +140,7 @@ class GameEngine(
         when (note.type) {
             NoteType.Chain -> judgment.judgeChainNode(note, elapsedSeconds)
             NoteType.Hold -> startHold(note, pointerId, elapsedSeconds)
+            NoteType.Flick -> startFlick(note, pointerId, touchX, touchY)
             else -> judgment.judgeNote(note, elapsedSeconds)
         }
         listener.onStateChange()
@@ -137,6 +149,65 @@ class GameEngine(
     private fun startHold(note: RuntimeNote, pointerId: Long, elapsedSeconds: Double) {
         judgment.judgeHoldStart(note, elapsedSeconds)
         heldNoteIdsByPointer[pointerId] = note.id
+    }
+
+    /** A flick is graded by when it was pressed, but only scores once the finger swipes. */
+    private fun startFlick(note: RuntimeNote, pointerId: Long, touchX: Double, touchY: Double) {
+        note.flickPending = true
+        pendingFlicksByPointer[pointerId] = PendingFlick(note.id, state.elapsedSeconds, touchX, touchY)
+    }
+
+    private fun completeFlickIfSwiped(pointerId: Long, x: Double, y: Double) {
+        val flick = pendingFlicksByPointer[pointerId]
+        if (flick == null) {
+            return
+        }
+        if (hypot(x - flick.startX, y - flick.startY) < FLICK_DISTANCE) {
+            return
+        }
+        pendingFlicksByPointer.remove(pointerId)
+        val note = noteWithId(flick.noteId)
+        note.flickPending = false
+        judgment.judgeNote(note, flick.pressSeconds)
+        listener.onStateChange()
+    }
+
+    private fun abandonFlick(pointerId: Long) {
+        val flick = pendingFlicksByPointer.remove(pointerId)
+        if (flick == null) {
+            return
+        }
+        missFlick(flick)
+    }
+
+    private fun expireStaleFlicks(elapsedSeconds: Double) {
+        val staleFlicks = pendingFlicksByPointer.filterValues { flick ->
+            elapsedSeconds - flick.pressSeconds > FLICK_WINDOW_SECONDS
+        }
+        for ((pointerId, flick) in staleFlicks) {
+            pendingFlicksByPointer.remove(pointerId)
+            missFlick(flick)
+        }
+    }
+
+    private fun missFlick(flick: PendingFlick) {
+        val note = noteWithId(flick.noteId)
+        note.flickPending = false
+        judgment.missNote(note)
+        listener.onStateChange()
+    }
+
+    private fun noteWithId(noteId: Int): RuntimeNote {
+        return notes.first { candidate -> candidate.id == noteId }
+    }
+
+    private fun finishSecondsOf(runtimeNotes: List<RuntimeNote>): Double {
+        val lastNoteSeconds = runtimeNotes.maxOfOrNull { note -> latestTimeSeconds(note) }
+        if (lastNoteSeconds == null) {
+            return chart.length + FINISH_GRACE_SECONDS
+        }
+        val lastJudgmentSeconds = lastNoteSeconds + JudgmentWindows.BAD_SECONDS
+        return max(chart.length, lastJudgmentSeconds) + FINISH_GRACE_SECONDS
     }
 
     private fun findBestNoteForPress(touchX: Double): RuntimeNote? {
@@ -166,15 +237,21 @@ class GameEngine(
         if (timeDifference > JudgmentWindows.BAD_SECONDS) {
             return null
         }
-        val coordinateScore = max(0.0, 1 - abs(touchX - target.x) / PRESS_X_REACH)
+        val distanceX = abs(touchX - target.x)
+        if (distanceX > PRESS_X_REACH) {
+            return null
+        }
+        val coordinateScore = 1 - distanceX / PRESS_X_REACH
         val timeScore = 1 - timeDifference / JudgmentWindows.BAD_SECONDS
         return timeScore * PRESS_TIME_WEIGHT + coordinateScore * PRESS_COORDINATE_WEIGHT
     }
 
     private class PressTarget(val timeSeconds: Double, val x: Double)
 
+    private class PendingFlick(val noteId: Int, val pressSeconds: Double, val startX: Double, val startY: Double)
+
     private fun pressTargetOf(note: RuntimeNote): PressTarget? {
-        if (note.isResolved) {
+        if (note.isResolved || note.flickPending) {
             return null
         }
         if (note.type == NoteType.Chain) {
@@ -320,7 +397,10 @@ class GameEngine(
         private const val APPROACH_MARGIN_SECONDS = 0.4
         private const val LINGER_SECONDS = 0.15
         private const val FINISH_GRACE_SECONDS = 0.5
-        private const val PRESS_X_REACH = 0.25
+        /** Note half-width (~0.075) plus finger slop, in normalised x. */
+        private const val PRESS_X_REACH = 0.1
+        private const val FLICK_DISTANCE = 0.04
+        private const val FLICK_WINDOW_SECONDS = 0.3
         private const val PRESS_TIME_WEIGHT = 0.55
         private const val PRESS_COORDINATE_WEIGHT = 0.45
         private const val SHAKE_CUTOFF = 0.01
