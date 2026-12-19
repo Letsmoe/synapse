@@ -82,8 +82,8 @@ typedef struct SynapseChart {
 
 /*
  * Analyzes mono samples in [-1, 1]. The samples are copied, so the caller may
- * release them as soon as the call returns. Requires sample_count > 0 and
- * sample_rate > 0.
+ * release them as soon as the call returns. Requires sample_count > 0, every
+ * sample finite and sample_rate finite and > 0.
  */
 SynapseStatus synapse_analyze(
     const float* mono_samples,

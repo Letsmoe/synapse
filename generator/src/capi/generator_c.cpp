@@ -1,5 +1,6 @@
 #include "synapse/generator_c.h"
 
+#include <cmath>
 #include <exception>
 #include <new>
 #include <vector>
@@ -18,6 +19,18 @@ struct ChartStorage : SynapseChart {
     std::vector<SynapseChainNode> nodeStorage;
     std::vector<SynapsePage> pageStorage;
 };
+
+// A NaN or infinity in the input reaches integer conversions deep in the
+// analysis, where it is undefined behaviour rather than a wrong answer.
+bool allFinite(const float* samples, size_t sampleCount) {
+    for (size_t index = 0; index < sampleCount; index++) {
+        if (!std::isfinite(samples[index])) {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 bool isValidDifficulty(SynapseDifficulty difficulty) {
     return difficulty >= SYNAPSE_DIFFICULTY_EASY && difficulty <= SYNAPSE_DIFFICULTY_CHAOS;
@@ -150,7 +163,11 @@ SynapseStatus synapse_analyze(
         return SYNAPSE_STATUS_INVALID_ARGUMENT;
     }
 
-    if (sample_count == 0 || !(sample_rate > 0)) {
+    if (sample_count == 0 || !(sample_rate > 0) || !std::isfinite(sample_rate)) {
+        return SYNAPSE_STATUS_INVALID_ARGUMENT;
+    }
+
+    if (!allFinite(mono_samples, sample_count)) {
         return SYNAPSE_STATUS_INVALID_ARGUMENT;
     }
 

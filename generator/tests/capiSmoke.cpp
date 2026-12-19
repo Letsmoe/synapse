@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 #include "synapse/generator_c.h"
@@ -31,6 +32,17 @@ std::vector<float> clickTrack() {
     return samples;
 }
 
+void expectNonFiniteSampleIsRejected(float badSample) {
+    std::vector<float> samples = clickTrack();
+    samples[samples.size() / 2] = badSample;
+    SynapseAnalysis* analysis = nullptr;
+
+    assert(
+        synapse_analyze(samples.data(), samples.size(), SAMPLE_RATE, &analysis) ==
+        SYNAPSE_STATUS_INVALID_ARGUMENT);
+    assert(analysis == nullptr);
+}
+
 void expectInvalidArgumentsAreRejected() {
     const std::vector<float> samples(100, 0.0f);
     SynapseAnalysis* analysis = nullptr;
@@ -39,7 +51,13 @@ void expectInvalidArgumentsAreRejected() {
     assert(synapse_analyze(samples.data(), 0, SAMPLE_RATE, &analysis) == SYNAPSE_STATUS_INVALID_ARGUMENT);
     assert(synapse_analyze(samples.data(), 100, 0, &analysis) == SYNAPSE_STATUS_INVALID_ARGUMENT);
     assert(synapse_analyze(samples.data(), 100, SAMPLE_RATE, nullptr) == SYNAPSE_STATUS_INVALID_ARGUMENT);
+    assert(
+        synapse_analyze(samples.data(), 100, std::numeric_limits<double>::infinity(), &analysis) ==
+        SYNAPSE_STATUS_INVALID_ARGUMENT);
     assert(analysis == nullptr);
+
+    expectNonFiniteSampleIsRejected(std::numeric_limits<float>::quiet_NaN());
+    expectNonFiniteSampleIsRejected(std::numeric_limits<float>::infinity());
 
     SynapseChart* chart = nullptr;
 
