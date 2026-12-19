@@ -21,4 +21,8 @@ if(SYNAPSE_GENERATOR_BUILD_TESTS)
     add_executable(capiSmoke tests/capiSmoke.cpp)
     target_link_libraries(capiSmoke PRIVATE synapse_generator)
     add_test(NAME capiSmoke COMMAND capiSmoke)
+
+    add_executable(beatGridAccuracy tests/beatGridAccuracy.cpp)
+    target_link_libraries(beatGridAccuracy PRIVATE synapse_generator)
+    add_test(NAME beatGridAccuracy COMMAND beatGridAccuracy)
 endif()

@@ -11,7 +11,6 @@ namespace synapse {
 namespace {
 
 using dsp::countOf;
-using dsp::roundHalfUp;
 using dsp::roundHalfUpToInt;
 
 constexpr double MIN_BPM = 60;
@@ -47,31 +46,41 @@ constexpr std::array<double, 6> METRICAL_FACTORS = {
 constexpr double METRICAL_TOLERANCE = 0.8;
 constexpr double MAX_TACTUS_BPM = 185;
 
-// Weight of the spacing penalty in the beat tracker relative to onset strength.
-constexpr double BEAT_TIGHTNESS = 120;
+// The coarse period is a whole number of frames, up to half a frame off: over
+// two per cent at the fastest tempos, enough for anything that trusts it to
+// drift onto the offbeat within a minute. The grid is searched this far either
+// side, coarse steps first.
+constexpr double TEMPO_SEARCH_FRACTION = 0.02;
+constexpr int COARSE_TEMPO_STEPS = 200;
+constexpr double COARSE_PHASE_STEP_FRAMES = 1;
+// The fine pass covers one coarse step either side of the coarse winner, in
+// steps fine enough to keep the end of a long track within a few milliseconds.
+constexpr int FINE_TEMPO_STEPS = 10;
+constexpr double FINE_PHASE_STEP_FRAMES = 0.125;
 
-// How far off the fitted line a tracked beat may sit before it is treated as a
-// tracking mistake rather than as evidence about the tempo.
-constexpr double OUTLIER_FRACTION = 0.25;
-
-constexpr int MIN_TRACKED_BEATS = 8;
-constexpr int MIN_FIT_BEATS = 4;
-constexpr int BEATS_PER_BAR = 4;
-constexpr double DOWNBEAT_MATCH_SEC = 0.07;
+// A grid needs this many beats before its period and phase mean anything.
+constexpr int MIN_GRID_BEATS = 8;
 
 struct LagRange {
     int minLag;
     int maxLag;
 };
 
-struct FittedLine {
+// A constant grid in frames: one beat every slope frames, one of them at intercept.
+struct GridLine {
     double slope;
     double intercept;
 };
 
-struct Predecessor {
-    int frame;
+struct ScoredLine {
+    GridLine line;
     double score;
+};
+
+struct GridCandidates {
+    double pivot;
+    std::vector<double> slopes;
+    std::vector<double> phases;
 };
 
 // ── Tempo estimation ────────────────────────────────────────────────────────
@@ -227,204 +236,101 @@ int estimateBeatPeriod(const std::vector<float>& novelty, double frameRate) {
     return fastestViableLevel(correlation, strongest, *range, frameRate);
 }
 
-// ── Beat tracking ───────────────────────────────────────────────────────────
+// ── Grid search ─────────────────────────────────────────────────────────────
 
-double spacingPenalty(int gapFrames, int periodFrames) {
-    const double deviation = std::log(static_cast<double>(gapFrames) / periodFrames);
+// Clamped, since rounding can put the first beat a hair before frame zero.
+double noveltyAt(const std::vector<float>& novelty, double frame) {
+    const int lower = std::clamp(static_cast<int>(std::floor(frame)), 0, countOf(novelty) - 1);
+    const int upper = std::min(countOf(novelty) - 1, lower + 1);
+    const double fraction = frame - lower;
 
-    return -BEAT_TIGHTNESS * deviation * deviation;
+    return static_cast<double>(novelty[lower]) * (1 - fraction) + static_cast<double>(novelty[upper]) * fraction;
 }
 
-Predecessor bestPredecessor(const std::vector<float>& cumulative, int frame, int periodFrames) {
-    const int earliest = std::max(0, frame - roundHalfUpToInt(periodFrames * 2.0));
-    const int latest = frame - roundHalfUpToInt(periodFrames * 0.5);
-    int bestFrame = -1;
-    double bestScore = 0;
-
-    for (int candidate = earliest; candidate <= latest; candidate++) {
-        const double score = cumulative[candidate] + spacingPenalty(frame - candidate, periodFrames);
-
-        if (bestFrame >= 0 && score <= bestScore) {
-            continue;
-        }
-
-        bestScore = score;
-        bestFrame = candidate;
-    }
-
-    return Predecessor{bestFrame, std::max(0.0, bestScore)};
-}
-
-// Starts the backtrace from the best score in the final stretch of the track.
-int lastStrongFrame(const std::vector<float>& cumulative, int periodFrames) {
-    const int from = std::max(0, countOf(cumulative) - roundHalfUpToInt(periodFrames * 2.0));
-    int bestFrame = -1;
-    double bestScore = -std::numeric_limits<double>::infinity();
-
-    for (int frame = from; frame < countOf(cumulative); frame++) {
-        if (cumulative[frame] <= bestScore) {
-            continue;
-        }
-
-        bestScore = cumulative[frame];
-        bestFrame = frame;
-    }
-
-    return bestFrame;
-}
-
-std::vector<double> backtrace(
-    const std::vector<float>& cumulative,
-    const std::vector<int>& predecessor,
-    int periodFrames) {
-    std::vector<double> beats;
-    int frame = lastStrongFrame(cumulative, periodFrames);
-
-    while (frame >= 0) {
-        beats.push_back(frame);
-        frame = predecessor[frame];
-    }
-
-    std::reverse(beats.begin(), beats.end());
-
-    return beats;
-}
-
-// Dynamic programming beat tracker. Picks the sequence of frames that both
-// lands on strong onsets and keeps a near-constant spacing, which is far more
-// robust than scoring a fixed grid at every candidate phase.
-std::vector<double> traceBeats(const std::vector<float>& novelty, int periodFrames) {
-    std::vector<float> cumulative(novelty.size(), 0.0f);
-    std::vector<int> predecessor(novelty.size(), -1);
-
-    for (int frame = 0; frame < countOf(novelty); frame++) {
-        const Predecessor best = bestPredecessor(cumulative, frame, periodFrames);
-
-        cumulative[frame] = static_cast<float>(novelty[frame] + best.score);
-        predecessor[frame] = best.frame;
-    }
-
-    return backtrace(cumulative, predecessor, periodFrames);
-}
-
-// ── Constant-tempo fit ──────────────────────────────────────────────────────
-
-double average(const std::vector<double>& values) {
+// Mean rather than total, so a faster grid gains nothing from having more beats.
+double gridScore(const GridLine& line, const std::vector<float>& novelty) {
+    const int first = static_cast<int>(std::ceil(-line.intercept / line.slope));
+    const int last = static_cast<int>(std::floor((countOf(novelty) - 1 - line.intercept) / line.slope));
     double total = 0;
 
-    for (const double value : values) {
-        total += value;
+    for (int index = first; index <= last; index++) {
+        total += noveltyAt(novelty, line.intercept + index * line.slope);
     }
 
-    return total / countOf(values);
+    return total / std::max(1, last - first + 1);
 }
 
-double medianOf(const std::vector<double>& values) {
-    std::vector<double> sorted = values;
+ScoredLine bestPhaseFor(const std::vector<float>& novelty, double slope, const GridCandidates& candidates) {
+    ScoredLine best{GridLine{slope, candidates.pivot}, -std::numeric_limits<double>::infinity()};
 
-    std::sort(sorted.begin(), sorted.end());
+    for (const double phase : candidates.phases) {
+        const GridLine line{slope, candidates.pivot + phase};
+        const double score = gridScore(line, novelty);
 
-    return sorted[sorted.size() / 2];
-}
-
-std::vector<double> gapsBetween(const std::vector<double>& beatFrames) {
-    std::vector<double> gaps;
-
-    for (int index = 1; index < countOf(beatFrames); index++) {
-        gaps.push_back(beatFrames[index] - beatFrames[index - 1]);
-    }
-
-    return gaps;
-}
-
-// Tracked beats sit on whole frames, so a true period of 34.4 frames shows up
-// as a mix of 34s and 35s. Averaging the plausible gaps recovers the fraction,
-// which the least squares passes then need only polish; seeding them with a
-// whole number instead locks the tempo onto the frame grid.
-double robustMeanGap(const std::vector<double>& beatFrames) {
-    const std::vector<double> gaps = gapsBetween(beatFrames);
-    const double median = medianOf(gaps);
-    std::vector<double> plausible;
-
-    for (const double gap : gaps) {
-        if (gap >= median * 0.7 && gap <= median * 1.3) {
-            plausible.push_back(gap);
+        if (score <= best.score) {
+            continue;
         }
+
+        best = ScoredLine{line, score};
     }
 
-    if (plausible.empty()) {
-        return median;
-    }
-
-    return average(plausible);
+    return best;
 }
 
-double beatIndexOf(double frame, const FittedLine& line) {
-    return roundHalfUp((frame - line.intercept) / line.slope);
-}
+GridLine bestGridIn(const std::vector<float>& novelty, const GridCandidates& candidates) {
+    GridLine best{candidates.slopes.front(), candidates.pivot};
+    double bestScore = -std::numeric_limits<double>::infinity();
 
-double residualOf(double frame, const FittedLine& line) {
-    return frame - (line.intercept + beatIndexOf(frame, line) * line.slope);
-}
+    for (const double slope : candidates.slopes) {
+        const ScoredLine scored = bestPhaseFor(novelty, slope, candidates);
 
-FittedLine fittedFrom(double slope, double meanIndex, double meanFrame) {
-    return FittedLine{slope, meanFrame - slope * meanIndex};
-}
-
-FittedLine leastSquares(const std::vector<double>& frames, const FittedLine& line) {
-    std::vector<double> indices;
-
-    for (const double frame : frames) {
-        indices.push_back(beatIndexOf(frame, line));
-    }
-
-    const double meanIndex = average(indices);
-    const double meanFrame = average(frames);
-    double covariance = 0;
-    double variance = 0;
-
-    for (int index = 0; index < countOf(frames); index++) {
-        covariance += (indices[index] - meanIndex) * (frames[index] - meanFrame);
-        variance += (indices[index] - meanIndex) * (indices[index] - meanIndex);
-    }
-
-    if (variance <= 0) {
-        return line;
-    }
-
-    return fittedFrom(covariance / variance, meanIndex, meanFrame);
-}
-
-// Numbers each surviving beat by which beat of the line it is, drops the ones
-// the line cannot explain, and refits. Numbering rather than counting is what
-// lets the fit survive a breakdown where the tracker skipped beats entirely.
-FittedLine refineFit(const FittedLine& line, const std::vector<double>& beatFrames) {
-    std::vector<double> kept;
-
-    for (const double frame : beatFrames) {
-        if (std::abs(residualOf(frame, line)) <= line.slope * OUTLIER_FRACTION) {
-            kept.push_back(frame);
+        if (scored.score <= bestScore) {
+            continue;
         }
+
+        bestScore = scored.score;
+        best = scored.line;
     }
 
-    if (countOf(kept) < MIN_FIT_BEATS) {
-        return line;
+    return best;
+}
+
+std::vector<double> stepsAround(double center, double step, int stepsEachSide) {
+    std::vector<double> values;
+
+    for (int index = -stepsEachSide; index <= stepsEachSide; index++) {
+        values.push_back(center + index * step);
     }
 
-    return leastSquares(kept, line);
+    return values;
 }
 
-// The chart format carries one tempo, so the tracked beats are reduced to a
-// period and a phase. Both are taken robustly: a least squares fit would let a
-// breakdown where the tracker loses the pulse skew the tempo for the whole
-// track, and a few per cent of tempo error drifts seconds by the last chorus.
-FittedLine fitLine(const std::vector<double>& beatFrames) {
-    const FittedLine seed{robustMeanGap(beatFrames), beatFrames.front()};
+// The chart carries one tempo, so the grid is the constant one that lands the
+// most novelty on its beats over the whole track, found coarse then fine.
+// Tracking beats one by one and fitting a line through them instead lets the
+// tracker's whole-frame period walk it onto the offbeat, and the fit then
+// splits the difference. Phase is measured at the middle of the track, where a
+// change of period moves the grid least.
+GridLine searchGrid(const std::vector<float>& novelty, int periodFrames) {
+    const double pivot = countOf(novelty) / 2.0;
+    const double coarseStep = (periodFrames * TEMPO_SEARCH_FRACTION) / COARSE_TEMPO_STEPS;
+    const int coarsePhaseSteps = static_cast<int>(std::ceil(periodFrames / 2.0));
+    const GridLine coarse = bestGridIn(novelty, GridCandidates{
+        pivot,
+        stepsAround(periodFrames, coarseStep, COARSE_TEMPO_STEPS),
+        stepsAround(0, COARSE_PHASE_STEP_FRAMES, coarsePhaseSteps),
+    });
+    const int finePhaseSteps = static_cast<int>(COARSE_PHASE_STEP_FRAMES / FINE_PHASE_STEP_FRAMES);
 
-    return refineFit(refineFit(seed, beatFrames), beatFrames);
+    return bestGridIn(novelty, GridCandidates{
+        pivot,
+        stepsAround(coarse.slope, coarseStep / FINE_TEMPO_STEPS, FINE_TEMPO_STEPS),
+        stepsAround(coarse.intercept - pivot, FINE_PHASE_STEP_FRAMES, finePhaseSteps),
+    });
 }
 
-// The tracker may start mid-track, so the grid is walked back to its first beat.
+// The grid is found around the middle of the track, so it is walked back to
+// its first beat.
 double wrapIntoFirstPeriod(double offsetSec, double beatPeriodSec) {
     double firstBeatSec = std::fmod(offsetSec, beatPeriodSec);
 
@@ -435,7 +341,7 @@ double wrapIntoFirstPeriod(double offsetSec, double beatPeriodSec) {
     return firstBeatSec;
 }
 
-std::optional<BeatGrid> gridFromLine(const FittedLine& line, double frameRate, double durationSec) {
+std::optional<BeatGrid> gridFromLine(const GridLine& line, double frameRate, double durationSec) {
     const double beatPeriodSec = line.slope / frameRate;
 
     if (!std::isfinite(beatPeriodSec) || beatPeriodSec <= 0) {
@@ -454,91 +360,16 @@ std::optional<BeatGrid> gridFromLine(const FittedLine& line, double frameRate, d
     };
 }
 
-// ── Downbeat ────────────────────────────────────────────────────────────────
-
-double phaseScore(const BeatGrid& grid, const std::vector<Onset>& lowOnsets, int phase) {
-    double score = 0;
-
-    for (const Onset& onset : lowOnsets) {
-        const double beatPosition = (onset.timeSec - grid.firstBeatSec) / grid.beatPeriodSec;
-        const double nearestBeat = roundHalfUp(beatPosition);
-        const double errorSec = std::abs(beatPosition - nearestBeat) * grid.beatPeriodSec;
-
-        if (errorSec > DOWNBEAT_MATCH_SEC) {
-            continue;
-        }
-
-        if (dsp::floorModulo(nearestBeat, BEATS_PER_BAR) != phase) {
-            continue;
-        }
-
-        score += onset.strength;
-    }
-
-    return score;
-}
-
-std::vector<Onset> onsetsOfLowVoice(const std::vector<Onset>& onsets) {
-    std::vector<Onset> lowOnsets;
-
-    for (const Onset& onset : onsets) {
-        if (onset.voice == Voice::Low) {
-            lowOnsets.push_back(onset);
-        }
-    }
-
-    return lowOnsets;
-}
-
-// The bar starts where the low register hits hardest, which is the kick.
-int findDownbeatPhase(const BeatGrid& grid, const std::vector<Onset>& onsets) {
-    const std::vector<Onset> lowOnsets = onsetsOfLowVoice(onsets);
-    int bestPhase = 0;
-    double bestScore = -1;
-
-    for (int phase = 0; phase < BEATS_PER_BAR; phase++) {
-        const double score = phaseScore(grid, lowOnsets, phase);
-
-        if (score <= bestScore) {
-            continue;
-        }
-
-        bestScore = score;
-        bestPhase = phase;
-    }
-
-    return bestPhase;
-}
-
 }  // namespace
 
-std::optional<BeatGrid> trackBeats(
-    const std::vector<float>& novelty,
-    double frameRate,
-    double durationSec,
-    const std::vector<Onset>& onsets) {
+std::optional<BeatGrid> trackBeats(const std::vector<float>& novelty, double frameRate, double durationSec) {
     const int periodFrames = estimateBeatPeriod(novelty, frameRate);
 
-    if (periodFrames <= 0) {
+    if (periodFrames <= 0 || countOf(novelty) < periodFrames * MIN_GRID_BEATS) {
         return std::nullopt;
     }
 
-    const std::vector<double> beatFrames = traceBeats(novelty, periodFrames);
-
-    if (countOf(beatFrames) < MIN_TRACKED_BEATS) {
-        return std::nullopt;
-    }
-
-    const FittedLine line = fitLine(beatFrames);
-    std::optional<BeatGrid> grid = gridFromLine(line, frameRate, durationSec);
-
-    if (!grid) {
-        return std::nullopt;
-    }
-
-    grid->downbeatPhase = findDownbeatPhase(*grid, onsets);
-
-    return grid;
+    return gridFromLine(searchGrid(novelty, periodFrames), frameRate, durationSec);
 }
 
 }  // namespace synapse
