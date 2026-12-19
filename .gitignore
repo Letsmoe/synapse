@@ -9,3 +9,6 @@
 /audios/
 /frontend/public/*.mp3
 /frontend/public/*.wav
+
+# Native generator build output
+/generator/build/
