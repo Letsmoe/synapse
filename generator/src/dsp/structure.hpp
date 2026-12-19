@@ -13,4 +13,7 @@ namespace synapse {
 // noise.
 std::vector<Section> findSections(const Spectrogram& spectrogram, const BeatGrid& grid);
 
+// Beat index modulo four that starts the bar.
+int findDownbeatPhase(const Spectrogram& spectrogram, const BeatGrid& grid);
+
 }  // namespace synapse

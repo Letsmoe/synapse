@@ -28,12 +28,13 @@ AudioAnalysis analyzeAudio(const std::vector<float>& mono, double sampleRate) {
     }
 
     const OnsetDetection detection = detectOnsets(spectrogram);
-    const std::optional<BeatGrid> grid =
-        trackBeats(detection.novelty, detection.frameRate, durationSec, detection.onsets);
+    std::optional<BeatGrid> grid = trackBeats(detection.novelty, detection.frameRate, durationSec);
 
     if (!grid) {
         return emptyAnalysis(durationSec);
     }
+
+    grid->downbeatPhase = findDownbeatPhase(spectrogram, *grid);
 
     return AudioAnalysis{
         durationSec,

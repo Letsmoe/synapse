@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 #include "dsp/numeric.hpp"
 
@@ -20,6 +21,11 @@ constexpr int KERNEL_BEATS = 8;
 constexpr int BEATS_PER_BAR = 4;
 constexpr int MIN_SECTION_BARS = 4;
 constexpr double REPEAT_SIMILARITY = 0.93;
+
+// A beat quieter than this share of the median beat counts as silence. A bar
+// that runs into silence only says where the music starts, and its jump from
+// silence to sound would outweigh every real bar line.
+constexpr double AUDIBLE_SHARE = 0.25;
 
 struct BeatFeatures {
     // COARSE_BAND_COUNT values per beat, L2 normalised for cosine similarity.
@@ -342,6 +348,136 @@ Section wholeTrackSection(const BeatFeatures& features) {
     return Section{0, features.beatCount, 1, -1};
 }
 
+// ── Downbeat ────────────────────────────────────────────────────────────────
+
+// Mean band values over each beat, beat-major.
+struct BeatSpectra {
+    std::vector<double> values;
+    int beatCount;
+    int bandCount;
+};
+
+void addFrameInto(const Spectrogram& spectrogram, int frame, std::vector<double>& values, int offset) {
+    for (int band = 0; band < spectrogram.bandCount; band++) {
+        values[offset + band] += bandValue(spectrogram, frame, band);
+    }
+}
+
+void averageBeatSpectrum(const Spectrogram& spectrogram, const BeatGrid& grid, int beat, BeatSpectra& spectra) {
+    const int from = beatStartFrame(spectrogram, grid, beat);
+    const int to = beatStartFrame(spectrogram, grid, beat + 1);
+    const int offset = beat * spectra.bandCount;
+    const int frameCount = std::max(1, to - from);
+
+    for (int frame = from; frame < to; frame++) {
+        addFrameInto(spectrogram, frame, spectra.values, offset);
+    }
+
+    for (int band = 0; band < spectra.bandCount; band++) {
+        spectra.values[offset + band] /= frameCount;
+    }
+}
+
+BeatSpectra computeBeatSpectra(const Spectrogram& spectrogram, const BeatGrid& grid) {
+    BeatSpectra spectra{
+        std::vector<double>(static_cast<size_t>(grid.beatCount) * spectrogram.bandCount, 0.0),
+        grid.beatCount,
+        spectrogram.bandCount,
+    };
+
+    for (int beat = 0; beat < grid.beatCount; beat++) {
+        averageBeatSpectrum(spectrogram, grid, beat, spectra);
+    }
+
+    return spectra;
+}
+
+double beatValue(const BeatSpectra& spectra, int beat, int band) {
+    return spectra.values[beat * spectra.bandCount + band];
+}
+
+double spectrumTotal(const BeatSpectra& spectra, int beat) {
+    double total = 0;
+
+    for (int band = 0; band < spectra.bandCount; band++) {
+        total += beatValue(spectra, beat, band);
+    }
+
+    return total;
+}
+
+double medianOf(std::vector<double> values) {
+    if (values.empty()) {
+        return 0;
+    }
+
+    std::sort(values.begin(), values.end());
+
+    return values[values.size() / 2];
+}
+
+std::vector<bool> audibleBeats(const BeatSpectra& spectra) {
+    std::vector<double> loudness;
+
+    for (int beat = 0; beat < spectra.beatCount; beat++) {
+        loudness.push_back(spectrumTotal(spectra, beat));
+    }
+
+    const double threshold = medianOf(loudness) * AUDIBLE_SHARE;
+    std::vector<bool> audible;
+
+    for (const double value : loudness) {
+        audible.push_back(value >= threshold);
+    }
+
+    return audible;
+}
+
+bool barIsAudible(const std::vector<bool>& audible, int barStart) {
+    for (int beat = barStart; beat < barStart + BEATS_PER_BAR; beat++) {
+        if (!audible[beat]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+double distanceBetweenHalves(const BeatSpectra& spectra, int barStart) {
+    double sumOfSquares = 0;
+
+    for (int band = 0; band < spectra.bandCount; band++) {
+        const double firstHalf = (beatValue(spectra, barStart, band) + beatValue(spectra, barStart + 1, band)) / 2;
+        const double secondHalf = (beatValue(spectra, barStart + 2, band) + beatValue(spectra, barStart + 3, band)) / 2;
+        const double difference = firstHalf - secondHalf;
+
+        sumOfSquares += difference * difference;
+    }
+
+    return std::sqrt(sumOfSquares);
+}
+
+// Infinite when no whole bar at this phase is audible.
+double meanDistanceBetweenHalves(const BeatSpectra& spectra, const std::vector<bool>& audible, int phase) {
+    double total = 0;
+    int barCount = 0;
+
+    for (int start = phase; start + BEATS_PER_BAR <= spectra.beatCount; start += BEATS_PER_BAR) {
+        if (!barIsAudible(audible, start)) {
+            continue;
+        }
+
+        total += distanceBetweenHalves(spectra, start);
+        barCount++;
+    }
+
+    if (barCount == 0) {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    return total / barCount;
+}
+
 }  // namespace
 
 std::vector<Section> findSections(const Spectrogram& spectrogram, const BeatGrid& grid) {
@@ -357,6 +493,30 @@ std::vector<Section> findSections(const Spectrogram& spectrogram, const BeatGrid
     markRepeats(sections, features);
 
     return sections;
+}
+
+// The phase where a bar's two halves sound most alike. Chords and the
+// arrangement change on bar lines, so the halves of one bar share them while
+// halves either side of a bar line do not. Nothing is assumed about which drum
+// lands on the downbeat.
+int findDownbeatPhase(const Spectrogram& spectrogram, const BeatGrid& grid) {
+    const BeatSpectra spectra = computeBeatSpectra(spectrogram, grid);
+    const std::vector<bool> audible = audibleBeats(spectra);
+    int bestPhase = 0;
+    double bestDistance = std::numeric_limits<double>::infinity();
+
+    for (int phase = 0; phase < BEATS_PER_BAR; phase++) {
+        const double distance = meanDistanceBetweenHalves(spectra, audible, phase);
+
+        if (distance >= bestDistance) {
+            continue;
+        }
+
+        bestDistance = distance;
+        bestPhase = phase;
+    }
+
+    return bestPhase;
 }
 
 }  // namespace synapse

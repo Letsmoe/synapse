@@ -1,6 +1,12 @@
 import { test, expect, describe } from "bun:test";
 import { analyzeAudio, type AudioAnalysis } from "../frontend/src/lib/chart/analyze";
 import { buildChart } from "../frontend/src/lib/chart/generator/chart";
+import {
+  offsetTicksOf,
+  pageTurnsOf,
+  scanYAt,
+  TICKS_PER_SLOT,
+} from "../frontend/src/lib/chart/generator/pageGeometry";
 import { DIFFICULTIES, specForDifficulty } from "../frontend/src/lib/chart/generator/difficulty";
 import { getScanLineY, tickToSeconds } from "../frontend/src/lib/game/chart";
 import type { Chart, ChartNote } from "../frontend/src/lib/game/chart";
@@ -12,6 +18,9 @@ const OFFSET_SEC = 0.25;
 
 const FULL_BAR: BarLayer[] = ["kick", "snare", "hats"];
 const KICK_BAR: BarLayer[] = ["kick"];
+const CHORD_BAR: BarLayer[] = ["kick", "snare", "hats", "chords"];
+// About one and a half analysis frames.
+const BAR_LINE_TOLERANCE_SEC = 0.015;
 
 function repeatBar(layers: BarLayer[], count: number): BarLayer[][] {
   return Array.from({ length: count }, () => layers);
@@ -161,6 +170,77 @@ describe("chart building", () => {
   });
 });
 
+describe("bar lines", () => {
+  // Kick on every beat and the snare on two and four look alike from any beat,
+  // so only the chord changing on the bar line says where the bar starts.
+  test.each([
+    [128, 0.9],
+    [96, 0.4],
+    [120, 1.25],
+    [110, 1.5],
+    [100, 2.1],
+  ])("finds the bar line from the harmony at %d BPM after %ds", (bpm, offsetSec) => {
+    const grid = analyzeAudio(chordTrack(bpm, offsetSec).mono, SAMPLE_RATE).grid!;
+    const barStartBeat = Math.round((offsetSec - grid.firstBeatSec) / grid.beatPeriodSec);
+
+    expect(grid.downbeatPhase).toBe(barStartBeat % 4);
+  });
+
+  // Fast songs turn every half bar, so their pages land on half-bar lines too.
+  test.each([
+    [120, 1.25, 4],
+    [170, 0.6, 2],
+  ])("turns a %d BPM track's page every %d beats, on its bar lines", (bpm, offsetSec, beatsPerPage) => {
+    const chart = buildChart(analyzeAudio(chordTrack(bpm, offsetSec).mono, SAMPLE_RATE), "hard");
+    const pageSec = (beatsPerPage * 60) / bpm;
+    const [leadIn, ...pages] = chart.page_list;
+
+    expect(leadIn.start_tick).toBe(0);
+    expect(leadIn.scan_line_direction).toBe(1);
+
+    for (const page of pages) {
+      const pagesIn = (tickToSeconds(page.start_tick, chart.bpm, chart.time_base) - offsetSec) / pageSec;
+
+      expect(page.end_tick - page.start_tick).toBe(beatsPerPage * chart.time_base);
+      expect(Math.abs(pagesIn - Math.round(pagesIn)) * pageSec).toBeLessThan(BAR_LINE_TOLERANCE_SEC);
+    }
+  });
+
+  // The layout keeps notes apart by where the scan line meets them, so its page
+  // model must match the one the game draws, including a lead-in that is not a
+  // whole page long and holds the beats before the first page turn.
+  const pickupGrids = [
+    { ...analysis.grid!, downbeatPhase: 3 },
+    { ...analysis.grid!, bpm: 170, beatPeriodSec: 60 / 170, downbeatPhase: 3 },
+  ];
+
+  test("charts the beats before the first page turn", () => {
+    const chart = buildChart({ ...analysis, grid: pickupGrids[0] }, "expert");
+    const leadInEndSec = tickToSeconds(chart.page_list[0].end_tick, chart.bpm, chart.time_base);
+
+    expect(noteTimes(chart).filter((timeSec) => timeSec < leadInEndSec).length).toBeGreaterThan(0);
+  });
+
+  test.each(pickupGrids)("lays notes out against the scan line the game draws at $bpm BPM", (pickupGrid) => {
+    const chart = buildChart({ ...analysis, grid: pickupGrid }, "expert");
+    const turns = pageTurnsOf(pickupGrid);
+    const offsetTicks = offsetTicksOf(pickupGrid);
+
+    for (let slot = 0; slot <= 6 * turns.slotsPerPage; slot++) {
+      const timeSec = tickToSeconds(offsetTicks + slot * TICKS_PER_SLOT, chart.bpm, chart.time_base);
+      const drawnY = getScanLineY(timeSec, chart.page_list, chart.bpm, chart.time_base);
+
+      expect(scanYAt(slot, turns)).toBeCloseTo(drawnY, 9);
+    }
+  });
+
+  test.each(DIFFICULTIES)("%s keeps notes before the first page turn apart", (difficulty) => {
+    for (const pickupGrid of pickupGrids) {
+      expectNoOverlap(buildChart({ ...analysis, grid: pickupGrid }, difficulty));
+    }
+  });
+});
+
 describe("musical structure", () => {
   const structured = synthesizeTrack({
     bpm: TRACK_BPM,
@@ -221,6 +301,10 @@ describe("musical structure", () => {
 });
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+function chordTrack(bpm: number, offsetSec: number) {
+  return synthesizeTrack({ bpm, offsetSec, bars: repeatBar(CHORD_BAR, 24) });
+}
 
 function startTickOf(note: ChartNote): number {
   if (note.nodes && note.nodes.length > 0) {
