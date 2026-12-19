@@ -2,7 +2,7 @@ import type { Voice } from "../dsp/onsets";
 import type { BeatGrid } from "../dsp/tempo";
 import type { DifficultySpec } from "./difficulty";
 import { SLOTS_PER_BEAT, type NoteEvent, type NoteKind } from "./select";
-import { scanYGap, scanYRange, type ScanYRange } from "./pageGeometry";
+import { pageTurnsOf, scanYGap, scanYRange, type PageTurns, type ScanYRange } from "./pageGeometry";
 
 // Notes are drawn at x * screenWidth with a fixed pixel radius, so on the
 // narrowest screen the game targets a note body spans about MIN_NOTE_GAP of the
@@ -116,7 +116,7 @@ export function placeEvents(
 }
 
 export function rememberPlaced(note: PlacedNote, grid: BeatGrid, state: LayoutState): void {
-  registerOccupancy(note, state);
+  registerOccupancy(note, grid, state);
   pruneOccupancy(note.slot, grid, state);
 
   state.previousX = restingX(note);
@@ -302,7 +302,7 @@ function worstClearance(
   grid: BeatGrid,
   state: LayoutState,
 ): number {
-  const scanY = scanYRange(span.fromSlot, span.toSlot);
+  const scanY = scanYRange(span.fromSlot, span.toSlot, pageTurnsOf(grid));
   let worst = Infinity;
 
   for (const taken of state.occupied) {
@@ -339,8 +339,9 @@ function requiredGap(heightGap: number, halfWidth: number, taken: Occupancy): nu
  * A note claims a body-sized patch where it sits. A hold claims that patch too,
  * plus the narrow slab its tail runs down.
  */
-function registerOccupancy(note: PlacedNote, state: LayoutState): void {
-  const headY = scanYRange(note.slot, note.slot);
+function registerOccupancy(note: PlacedNote, grid: BeatGrid, state: LayoutState): void {
+  const turns = pageTurnsOf(grid);
+  const headY = scanYRange(note.slot, note.slot, turns);
 
   for (const x of note.xs) {
     state.occupied.push({
@@ -352,20 +353,20 @@ function registerOccupancy(note: PlacedNote, state: LayoutState): void {
     });
   }
 
-  registerHoldTail(note, state);
+  registerHoldTail(note, turns, state);
 
   note.dragNodes.forEach((node) => {
     state.occupied.push({
       fromSlot: node.slot,
       toSlot: node.slot,
-      scanY: scanYRange(node.slot, node.slot),
+      scanY: scanYRange(node.slot, node.slot, turns),
       x: node.x,
       halfWidth: CHAIN_HALF_WIDTH,
     });
   });
 }
 
-function registerHoldTail(note: PlacedNote, state: LayoutState): void {
+function registerHoldTail(note: PlacedNote, turns: PageTurns, state: LayoutState): void {
   if (note.durationSlots <= 0) {
     return;
   }
@@ -375,7 +376,7 @@ function registerHoldTail(note: PlacedNote, state: LayoutState): void {
   state.occupied.push({
     fromSlot: note.slot,
     toSlot: endSlot,
-    scanY: scanYRange(note.slot, endSlot),
+    scanY: scanYRange(note.slot, endSlot, turns),
     x: note.xs[0],
     halfWidth: HOLD_TAIL_HALF_WIDTH,
   });

@@ -209,7 +209,7 @@ double worstClearance(
     double halfWidth,
     const BeatGrid& grid,
     const LayoutState& state) {
-    const ScanYRange scanY = scanYRange(span.fromSlot, span.toSlot);
+    const ScanYRange scanY = scanYRange(span.fromSlot, span.toSlot, pageTurnsOf(grid));
     double worst = std::numeric_limits<double>::infinity();
 
     for (const Occupancy& taken : state.occupied) {
@@ -286,7 +286,7 @@ bool nodeFits(const DragNode& node, const BeatGrid& grid, const LayoutState& sta
 
 // ── Occupancy ───────────────────────────────────────────────────────────────
 
-void registerHoldTail(const PlacedNote& note, LayoutState& state) {
+void registerHoldTail(const PlacedNote& note, const PageTurns& turns, LayoutState& state) {
     if (note.durationSlots <= 0) {
         return;
     }
@@ -296,7 +296,7 @@ void registerHoldTail(const PlacedNote& note, LayoutState& state) {
     state.occupied.push_back({
         .fromSlot = note.slot,
         .toSlot = endSlot,
-        .scanY = scanYRange(note.slot, endSlot),
+        .scanY = scanYRange(note.slot, endSlot, turns),
         .x = note.xs.front(),
         .halfWidth = HOLD_TAIL_HALF_WIDTH,
     });
@@ -304,17 +304,18 @@ void registerHoldTail(const PlacedNote& note, LayoutState& state) {
 
 // A note claims a body-sized patch where it sits. A hold claims that patch too,
 // plus the narrow slab its tail runs down.
-void registerOccupancy(const PlacedNote& note, LayoutState& state) {
-    const ScanYRange headY = scanYRange(note.slot, note.slot);
+void registerOccupancy(const PlacedNote& note, const BeatGrid& grid, LayoutState& state) {
+    const PageTurns turns = pageTurnsOf(grid);
+    const ScanYRange headY = scanYRange(note.slot, note.slot, turns);
 
     for (const double x : note.xs) {
         state.occupied.push_back({note.slot, note.slot, headY, x, NOTE_HALF_WIDTH});
     }
 
-    registerHoldTail(note, state);
+    registerHoldTail(note, turns, state);
 
     for (const DragNode& node : note.dragNodes) {
-        const ScanYRange nodeY = scanYRange(node.slot, node.slot);
+        const ScanYRange nodeY = scanYRange(node.slot, node.slot, turns);
 
         state.occupied.push_back({node.slot, node.slot, nodeY, node.x, CHAIN_HALF_WIDTH});
     }
@@ -458,7 +459,7 @@ std::vector<PlacedNote> placeEvents(
 }
 
 void rememberPlaced(const PlacedNote& note, const BeatGrid& grid, LayoutState& state) {
-    registerOccupancy(note, state);
+    registerOccupancy(note, grid, state);
     pruneOccupancy(note.slot, grid, state);
 
     state.previousX = restingX(note);

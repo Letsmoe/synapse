@@ -11,6 +11,11 @@ const BEATS_PER_BAR = 4;
 const MIN_SECTION_BARS = 4;
 const REPEAT_SIMILARITY = 0.93;
 
+// A beat quieter than this share of the median beat counts as silence. A bar
+// that runs into silence only says where the music starts, and its jump from
+// silence to sound would outweigh every real bar line.
+const AUDIBLE_SHARE = 0.25;
+
 /**
  * One musically homogeneous stretch of the track. Sections are what let the
  * generator reuse a chunk of chart when the music itself repeats, which is the
@@ -358,4 +363,154 @@ function sectionSimilarity(features: BeatFeatures, first: Section, second: Secti
   }
 
   return total / Math.max(1, length);
+}
+
+// ── Downbeat ────────────────────────────────────────────────────────────────
+
+/** Mean band values over each beat, beat-major. */
+interface BeatSpectra {
+  values: Float64Array;
+  beatCount: number;
+  bandCount: number;
+}
+
+/**
+ * Beat index modulo four that starts the bar: the phase where a bar's two
+ * halves sound most alike. Chords and the arrangement change on bar lines, so
+ * the halves of one bar share them while halves either side of a bar line do
+ * not. Nothing is assumed about which drum lands on the downbeat.
+ */
+export function findDownbeatPhase(spectrogram: Spectrogram, grid: BeatGrid): number {
+  const spectra = computeBeatSpectra(spectrogram, grid);
+  const audible = audibleBeats(spectra);
+  let bestPhase = 0;
+  let bestDistance = Infinity;
+
+  for (let phase = 0; phase < BEATS_PER_BAR; phase++) {
+    const distance = meanDistanceBetweenHalves(spectra, audible, phase);
+
+    if (distance >= bestDistance) continue;
+
+    bestDistance = distance;
+    bestPhase = phase;
+  }
+
+  return bestPhase;
+}
+
+function computeBeatSpectra(spectrogram: Spectrogram, grid: BeatGrid): BeatSpectra {
+  const spectra: BeatSpectra = {
+    values: new Float64Array(grid.beatCount * spectrogram.bandCount),
+    beatCount: grid.beatCount,
+    bandCount: spectrogram.bandCount,
+  };
+
+  for (let beat = 0; beat < grid.beatCount; beat++) {
+    averageBeatSpectrum(spectrogram, grid, beat, spectra);
+  }
+
+  return spectra;
+}
+
+function averageBeatSpectrum(
+  spectrogram: Spectrogram,
+  grid: BeatGrid,
+  beat: number,
+  spectra: BeatSpectra,
+): void {
+  const from = beatStartFrame(spectrogram, grid, beat);
+  const to = beatStartFrame(spectrogram, grid, beat + 1);
+  const offset = beat * spectra.bandCount;
+  const frameCount = Math.max(1, to - from);
+
+  for (let frame = from; frame < to; frame++) {
+    addFrameInto(spectrogram, frame, spectra.values, offset);
+  }
+
+  for (let band = 0; band < spectra.bandCount; band++) {
+    spectra.values[offset + band] /= frameCount;
+  }
+}
+
+function addFrameInto(spectrogram: Spectrogram, frame: number, values: Float64Array, offset: number): void {
+  for (let band = 0; band < spectrogram.bandCount; band++) {
+    values[offset + band] += bandValue(spectrogram, frame, band);
+  }
+}
+
+function audibleBeats(spectra: BeatSpectra): boolean[] {
+  const loudness: number[] = [];
+
+  for (let beat = 0; beat < spectra.beatCount; beat++) {
+    loudness.push(spectrumTotal(spectra, beat));
+  }
+
+  const threshold = medianOf(loudness) * AUDIBLE_SHARE;
+
+  return loudness.map((value) => value >= threshold);
+}
+
+function spectrumTotal(spectra: BeatSpectra, beat: number): number {
+  let total = 0;
+
+  for (let band = 0; band < spectra.bandCount; band++) {
+    total += spectra.values[beat * spectra.bandCount + band];
+  }
+
+  return total;
+}
+
+function medianOf(values: number[]): number {
+  if (values.length === 0) {
+    return 0;
+  }
+
+  const sorted = [...values].sort((first, second) => first - second);
+
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+/** Infinite when no whole bar at this phase is audible. */
+function meanDistanceBetweenHalves(spectra: BeatSpectra, audible: boolean[], phase: number): number {
+  let total = 0;
+  let barCount = 0;
+
+  for (let start = phase; start + BEATS_PER_BAR <= spectra.beatCount; start += BEATS_PER_BAR) {
+    if (!barIsAudible(audible, start)) continue;
+
+    total += distanceBetweenHalves(spectra, start);
+    barCount++;
+  }
+
+  if (barCount === 0) {
+    return Infinity;
+  }
+
+  return total / barCount;
+}
+
+function barIsAudible(audible: boolean[], barStart: number): boolean {
+  for (let beat = barStart; beat < barStart + BEATS_PER_BAR; beat++) {
+    if (!audible[beat]) return false;
+  }
+
+  return true;
+}
+
+function distanceBetweenHalves(spectra: BeatSpectra, barStart: number): number {
+  let sumOfSquares = 0;
+
+  for (let band = 0; band < spectra.bandCount; band++) {
+    const firstHalf = (beatValue(spectra, barStart, band) + beatValue(spectra, barStart + 1, band)) / 2;
+    const secondHalf = (beatValue(spectra, barStart + 2, band) + beatValue(spectra, barStart + 3, band)) / 2;
+    const difference = firstHalf - secondHalf;
+
+    sumOfSquares += difference * difference;
+  }
+
+  return Math.sqrt(sumOfSquares);
+}
+
+function beatValue(spectra: BeatSpectra, beat: number, band: number): number {
+  return spectra.values[beat * spectra.bandCount + band];
 }

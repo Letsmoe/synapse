@@ -1,31 +1,19 @@
-#include "chart/chart.hpp"
+#include "chart/pageGeometry.hpp"
 
 #include <algorithm>
 #include <cmath>
 
 #include "chart/difficulty.hpp"
 #include "chart/layout.hpp"
-#include "chart/mathHelpers.hpp"
 #include "chart/select.hpp"
 
 namespace synapse {
 
 namespace {
 
-using detail::roundHalfUpToInt;
-
-constexpr int TICKS_PER_SLOT = TIME_BASE / SLOTS_PER_BEAT;
 constexpr double FALLBACK_BPM = 120;
 constexpr int SCAN_DIRECTION_TOP_TO_BOTTOM = -1;
 constexpr int SCAN_DIRECTION_BOTTOM_TO_TOP = 1;
-
-double secondsPerTick(double bpm) {
-    return 60 / (bpm * TIME_BASE);
-}
-
-int offsetTicksOf(const BeatGrid& grid) {
-    return roundHalfUpToInt(grid.firstBeatSec / secondsPerTick(grid.bpm));
-}
 
 // ── Pages ───────────────────────────────────────────────────────────────────
 
@@ -39,19 +27,21 @@ void appendRegularPages(std::vector<PageEntry>& pages, int fromTick, int totalTi
     }
 }
 
+// Every page turns on a bar line, or a half-bar line when pages are half a bar.
 // The lead-in page runs bottom to top so the scan line reaches the top exactly
-// on the first beat, where the first regular top to bottom page takes over.
+// on the first of them, where the first regular top to bottom page takes over.
 std::vector<PageEntry> buildPageList(const BeatGrid& grid, double durationSec) {
-    const int ticksPerPage = TIME_BASE * BEATS_PER_PAGE;
+    const PageTurns turns = pageTurnsOf(grid);
+    const int ticksPerPage = turns.slotsPerPage * TICKS_PER_SLOT;
     const int totalTicks = static_cast<int>(std::floor(durationSec / secondsPerTick(grid.bpm)));
-    const int offsetTicks = offsetTicksOf(grid);
+    const int firstPageTick = offsetTicksOf(grid) + turns.firstPageSlot * TICKS_PER_SLOT;
     std::vector<PageEntry> pages;
 
-    if (offsetTicks > 0) {
-        pages.push_back({0, offsetTicks, SCAN_DIRECTION_BOTTOM_TO_TOP});
+    if (firstPageTick > 0) {
+        pages.push_back({0, firstPageTick, SCAN_DIRECTION_BOTTOM_TO_TOP});
     }
 
-    appendRegularPages(pages, offsetTicks, totalTicks, ticksPerPage);
+    appendRegularPages(pages, firstPageTick, totalTicks, ticksPerPage);
 
     return pages;
 }

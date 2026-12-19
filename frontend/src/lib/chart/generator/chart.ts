@@ -20,12 +20,17 @@ import {
   type NoteKind,
   type SectionEvents,
 } from "./select";
-import { BEATS_PER_PAGE } from "./pageGeometry";
+import {
+  beatsPerPageFor,
+  offsetTicksOf,
+  pageTurnsOf,
+  secondsPerTick,
+  TICKS_PER_SLOT,
+  TIME_BASE,
+} from "./pageGeometry";
 
-export { BEATS_PER_PAGE };
+export { beatsPerPageFor, TIME_BASE };
 
-export const TIME_BASE = 480;
-const TICKS_PER_SLOT = TIME_BASE / SLOTS_PER_BEAT;
 const FALLBACK_BPM = 120;
 
 const NOTE_TYPE_BY_KIND: Record<NoteKind, NoteType> = {
@@ -201,14 +206,6 @@ function clampHold(note: PlacedNote, next: PlacedNote | undefined, clearance: nu
 
 // ── Chart assembly ──────────────────────────────────────────────────────────
 
-function offsetTicksOf(grid: BeatGrid): number {
-  return Math.round(grid.firstBeatSec / secondsPerTick(grid.bpm));
-}
-
-function secondsPerTick(bpm: number): number {
-  return 60 / (bpm * TIME_BASE);
-}
-
 function toNoteList(placed: PlacedNote[], offsetTicks: number): ChartNote[] {
   const notes = placed.flatMap((note) => toChartNotes(note, offsetTicks));
 
@@ -269,20 +266,22 @@ function dragNote(note: PlacedNote, tick: number, offsetTicks: number): ChartNot
 // ── Pages ───────────────────────────────────────────────────────────────────
 
 /**
+ * Every page turns on a bar line, or a half-bar line when pages are half a bar.
  * The lead-in page runs bottom to top so the scan line reaches the top exactly
- * on the first beat, where the first regular top to bottom page takes over.
+ * on the first of them, where the first regular top to bottom page takes over.
  */
 function buildPageList(grid: BeatGrid, durationSec: number): PageEntry[] {
-  const ticksPerPage = TIME_BASE * BEATS_PER_PAGE;
+  const turns = pageTurnsOf(grid);
+  const ticksPerPage = turns.slotsPerPage * TICKS_PER_SLOT;
   const totalTicks = Math.floor(durationSec / secondsPerTick(grid.bpm));
-  const offsetTicks = offsetTicksOf(grid);
+  const firstPageTick = offsetTicksOf(grid) + turns.firstPageSlot * TICKS_PER_SLOT;
   const pages: PageEntry[] = [];
 
-  if (offsetTicks > 0) {
-    pages.push({ start_tick: 0, end_tick: offsetTicks, scan_line_direction: 1 });
+  if (firstPageTick > 0) {
+    pages.push({ start_tick: 0, end_tick: firstPageTick, scan_line_direction: 1 });
   }
 
-  return pages.concat(regularPages(offsetTicks, totalTicks, ticksPerPage));
+  return pages.concat(regularPages(firstPageTick, totalTicks, ticksPerPage));
 }
 
 function regularPages(fromTick: number, totalTicks: number, ticksPerPage: number): PageEntry[] {

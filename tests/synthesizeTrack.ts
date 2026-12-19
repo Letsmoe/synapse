@@ -1,4 +1,4 @@
-/** Synthetic drum tracks with known hit times, used to check the generator. */
+/** Synthetic tracks with known hit times and bar lines, used to check the generator. */
 
 export const SAMPLE_RATE = 44100;
 
@@ -9,8 +9,13 @@ export interface SynthOptions {
   bars: BarLayer[][];
 }
 
-/** Which drums play during one bar of four beats. */
-export type BarLayer = "kick" | "snare" | "hats";
+type DrumLayer = "kick" | "snare" | "hats";
+
+/**
+ * What plays during one bar of four beats. Chords hold one triad for the whole
+ * bar and move to the next one on the bar line, the way harmony usually does.
+ */
+export type BarLayer = DrumLayer | "chords";
 
 export interface SynthTrack {
   mono: Float32Array;
@@ -29,7 +34,7 @@ export function synthesizeTrack(options: SynthOptions): SynthTrack {
   options.bars.forEach((layers, barIndex) => {
     const barStartSec = options.offsetSec + barIndex * 4 * beatSec;
 
-    renderBar(mono, hitTimes, layers, barStartSec, beatSec);
+    renderBar(mono, hitTimes, layers, barIndex, barStartSec, beatSec);
   });
 
   return { mono, hitTimes, durationSec, bpm: options.bpm, offsetSec: options.offsetSec };
@@ -39,10 +44,16 @@ function renderBar(
   mono: Float32Array,
   hitTimes: number[],
   layers: BarLayer[],
+  barIndex: number,
   barStartSec: number,
   beatSec: number,
 ): void {
   for (const layer of layers) {
+    if (layer === "chords") {
+      renderChord(mono, CHORD_PROGRESSION_HZ[barIndex % CHORD_PROGRESSION_HZ.length], barStartSec, 4 * beatSec);
+      continue;
+    }
+
     renderLayer(mono, hitTimes, layer, barStartSec, beatSec);
   }
 }
@@ -50,7 +61,7 @@ function renderBar(
 function renderLayer(
   mono: Float32Array,
   hitTimes: number[],
-  layer: BarLayer,
+  layer: DrumLayer,
   barStartSec: number,
   beatSec: number,
 ): void {
@@ -62,14 +73,14 @@ function renderLayer(
   }
 }
 
-function beatOffsetsFor(layer: BarLayer): number[] {
+function beatOffsetsFor(layer: DrumLayer): number[] {
   if (layer === "kick") return [0, 1, 2, 3];
   if (layer === "snare") return [1, 3];
 
   return [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5];
 }
 
-function renderHit(mono: Float32Array, layer: BarLayer, timeSec: number): void {
+function renderHit(mono: Float32Array, layer: DrumLayer, timeSec: number): void {
   const voice = VOICE_SHAPES[layer];
   const start = Math.round(timeSec * SAMPLE_RATE);
   const length = Math.round(voice.decaySec * 4 * SAMPLE_RATE);
@@ -90,7 +101,7 @@ interface VoiceShape {
   noisy: boolean;
 }
 
-const VOICE_SHAPES: Record<BarLayer, VoiceShape> = {
+const VOICE_SHAPES: Record<DrumLayer, VoiceShape> = {
   kick: { carrierHz: 55, decaySec: 0.12, amplitude: 1, noisy: false },
   snare: { carrierHz: 900, decaySec: 0.08, amplitude: 0.6, noisy: true },
   hats: { carrierHz: 6000, decaySec: 0.02, amplitude: 0.25, noisy: true },
@@ -105,6 +116,36 @@ function sampleAt(voice: VoiceShape, elapsedSec: number, offset: number): number
   }
 
   return envelope * carrier * pseudoNoise(offset);
+}
+
+const CHORD_PROGRESSION_HZ = [
+  [220, 277.18, 329.63],
+  [196, 246.94, 293.66],
+  [174.61, 220, 261.63],
+  [164.81, 207.65, 246.94],
+];
+const CHORD_AMPLITUDE = 0.12;
+// Short enough to keep the change on the bar line, long enough not to click.
+const CHORD_FADE_SEC = 0.01;
+
+function renderChord(mono: Float32Array, chordHz: number[], startSec: number, lengthSec: number): void {
+  const start = Math.round(startSec * SAMPLE_RATE);
+  const end = Math.min(mono.length, Math.round((startSec + lengthSec) * SAMPLE_RATE));
+
+  for (let index = start; index < end; index++) {
+    mono[index] += chordSample(chordHz, (index - start) / SAMPLE_RATE, (end - index) / SAMPLE_RATE);
+  }
+}
+
+function chordSample(chordHz: number[], elapsedSec: number, remainingSec: number): number {
+  const fade = Math.min(1, elapsedSec / CHORD_FADE_SEC, remainingSec / CHORD_FADE_SEC);
+  let total = 0;
+
+  for (const hz of chordHz) {
+    total += Math.sin(2 * Math.PI * hz * elapsedSec);
+  }
+
+  return CHORD_AMPLITUDE * fade * total;
 }
 
 /** Deterministic noise so a failing test reproduces exactly. */

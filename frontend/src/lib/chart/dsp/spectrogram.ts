@@ -51,7 +51,7 @@ function countFrames(sampleCount: number, hopSize: number): number {
     return 0;
   }
 
-  return Math.floor((sampleCount - FFT_SIZE) / hopSize) + 1;
+  return Math.floor((sampleCount - 1) / hopSize) + 1;
 }
 
 function fillSpectrogram(
@@ -75,15 +75,30 @@ function fillSpectrogram(
   }
 }
 
+/**
+ * Every consumer reads frame f as time f / frameRate, so the window is centred
+ * there. A window starting at that time puts every onset half a window early.
+ */
 function applyWindow(
   samples: Float32Array,
-  start: number,
+  center: number,
   window: Float32Array,
   into: Float32Array,
 ): void {
+  const start = center - window.length / 2;
+
   for (let index = 0; index < window.length; index++) {
-    into[index] = samples[start + index] * window[index];
+    into[index] = sampleOrSilence(samples, start + index) * window[index];
   }
+}
+
+/** A centred window hangs off both ends of the track, where it reads silence. */
+function sampleOrSilence(samples: Float32Array, index: number): number {
+  if (index < 0 || index >= samples.length) {
+    return 0;
+  }
+
+  return samples[index];
 }
 
 function buildHannWindow(size: number): Float32Array {

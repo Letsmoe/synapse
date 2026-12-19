@@ -1,5 +1,3 @@
-import type { Onset } from "./onsets";
-
 const MIN_BPM = 60;
 const MAX_BPM = 200;
 
@@ -26,15 +24,20 @@ const METRICAL_FACTORS = [1 / 3, 1 / 2, 2 / 3, 3 / 2, 2, 3];
 const METRICAL_TOLERANCE = 0.8;
 const MAX_TACTUS_BPM = 185;
 
-// Weight of the spacing penalty in the beat tracker relative to onset strength.
-const BEAT_TIGHTNESS = 120;
+// The coarse period is a whole number of frames, up to half a frame off: over
+// two per cent at the fastest tempos, enough for anything that trusts it to
+// drift onto the offbeat within a minute. The grid is searched this far either
+// side, coarse steps first.
+const TEMPO_SEARCH_FRACTION = 0.02;
+const COARSE_TEMPO_STEPS = 200;
+const COARSE_PHASE_STEP_FRAMES = 1;
+// The fine pass covers one coarse step either side of the coarse winner, in
+// steps fine enough to keep the end of a long track within a few milliseconds.
+const FINE_TEMPO_STEPS = 10;
+const FINE_PHASE_STEP_FRAMES = 0.125;
 
-// How far off the fitted line a tracked beat may sit before it is treated as a
-// tracking mistake rather than as evidence about the tempo.
-const OUTLIER_FRACTION = 0.25;
-
-const BEATS_PER_BAR = 4;
-const DOWNBEAT_MATCH_SEC = 0.07;
+// A grid needs this many beats before its period and phase mean anything.
+const MIN_GRID_BEATS = 8;
 
 export interface BeatGrid {
   bpm: number;
@@ -45,34 +48,15 @@ export interface BeatGrid {
   downbeatPhase: number;
 }
 
-export function trackBeats(
-  novelty: Float32Array,
-  frameRate: number,
-  durationSec: number,
-  onsets: Onset[],
-): BeatGrid | null {
+/** The downbeat is left at 0 for the caller to find, since it needs the spectrogram. */
+export function trackBeats(novelty: Float32Array, frameRate: number, durationSec: number): BeatGrid | null {
   const periodFrames = estimateBeatPeriod(novelty, frameRate);
 
-  if (periodFrames <= 0) {
+  if (periodFrames <= 0 || novelty.length < periodFrames * MIN_GRID_BEATS) {
     return null;
   }
 
-  const beatFrames = traceBeats(novelty, periodFrames);
-
-  if (beatFrames.length < 8) {
-    return null;
-  }
-
-  const line = fitLine(beatFrames);
-  const grid = gridFromLine(line, frameRate, durationSec);
-
-  if (!grid) {
-    return null;
-  }
-
-  grid.downbeatPhase = findDownbeatPhase(grid, onsets);
-
-  return grid;
+  return gridFromLine(searchGrid(novelty, periodFrames), frameRate, durationSec);
 }
 
 // ── Tempo estimation ────────────────────────────────────────────────────────
@@ -220,199 +204,117 @@ function tempoPrior(bpm: number): number {
   return Math.exp(-0.5 * octaves * octaves);
 }
 
-// ── Beat tracking ───────────────────────────────────────────────────────────
+// ── Grid search ─────────────────────────────────────────────────────────────
 
-/**
- * Dynamic programming beat tracker. Picks the sequence of frames that both
- * lands on strong onsets and keeps a near-constant spacing, which is far more
- * robust than scoring a fixed grid at every candidate phase.
- */
-function traceBeats(novelty: Float32Array, periodFrames: number): number[] {
-  const cumulative = new Float32Array(novelty.length);
-  const predecessor = new Int32Array(novelty.length).fill(-1);
-
-  for (let frame = 0; frame < novelty.length; frame++) {
-    const best = bestPredecessor(cumulative, frame, periodFrames);
-
-    cumulative[frame] = novelty[frame] + best.score;
-    predecessor[frame] = best.frame;
-  }
-
-  return backtrace(cumulative, predecessor, periodFrames);
-}
-
-function bestPredecessor(
-  cumulative: Float32Array,
-  frame: number,
-  periodFrames: number,
-): { frame: number; score: number } {
-  const earliest = Math.max(0, frame - Math.round(periodFrames * 2));
-  const latest = frame - Math.round(periodFrames * 0.5);
-  let bestFrame = -1;
-  let bestScore = 0;
-
-  for (let candidate = earliest; candidate <= latest; candidate++) {
-    const score = cumulative[candidate] + spacingPenalty(frame - candidate, periodFrames);
-
-    if (bestFrame >= 0 && score <= bestScore) continue;
-
-    bestScore = score;
-    bestFrame = candidate;
-  }
-
-  return { frame: bestFrame, score: Math.max(0, bestScore) };
-}
-
-function spacingPenalty(gapFrames: number, periodFrames: number): number {
-  const deviation = Math.log(gapFrames / periodFrames);
-
-  return -BEAT_TIGHTNESS * deviation * deviation;
-}
-
-function backtrace(
-  cumulative: Float32Array,
-  predecessor: Int32Array,
-  periodFrames: number,
-): number[] {
-  let frame = lastStrongFrame(cumulative, periodFrames);
-  const beats: number[] = [];
-
-  while (frame >= 0) {
-    beats.push(frame);
-    frame = predecessor[frame];
-  }
-
-  return beats.reverse();
-}
-
-/** Starts the backtrace from the best score in the final stretch of the track. */
-function lastStrongFrame(cumulative: Float32Array, periodFrames: number): number {
-  const from = Math.max(0, cumulative.length - Math.round(periodFrames * 2));
-  let bestFrame = -1;
-  let bestScore = -Infinity;
-
-  for (let frame = from; frame < cumulative.length; frame++) {
-    if (cumulative[frame] <= bestScore) continue;
-
-    bestScore = cumulative[frame];
-    bestFrame = frame;
-  }
-
-  return bestFrame;
-}
-
-// ── Constant-tempo fit ──────────────────────────────────────────────────────
-
-interface FittedLine {
+/** A constant grid in frames: one beat every slope frames, one of them at intercept. */
+interface GridLine {
   slope: number;
   intercept: number;
 }
 
-/**
- * The chart format carries one tempo, so the tracked beats are reduced to a
- * period and a phase. Both are taken robustly: a least squares fit would let a
- * breakdown where the tracker loses the pulse skew the tempo for the whole
- * track, and a few per cent of tempo error drifts seconds by the last chorus.
- */
-function fitLine(beatFrames: number[]): FittedLine {
-  const seed = { slope: robustMeanGap(beatFrames), intercept: beatFrames[0] };
+interface ScoredLine {
+  line: GridLine;
+  score: number;
+}
 
-  return refineFit(refineFit(seed, beatFrames), beatFrames);
+interface GridCandidates {
+  pivot: number;
+  slopes: number[];
+  phases: number[];
 }
 
 /**
- * Numbers each surviving beat by which beat of the line it is, drops the ones
- * the line cannot explain, and refits. Numbering rather than counting is what
- * lets the fit survive a breakdown where the tracker skipped beats entirely.
+ * The chart carries one tempo, so the grid is the constant one that lands the
+ * most novelty on its beats over the whole track, found coarse then fine.
+ * Tracking beats one by one and fitting a line through them instead lets the
+ * tracker's whole-frame period walk it onto the offbeat, and the fit then
+ * splits the difference. Phase is measured at the middle of the track, where a
+ * change of period moves the grid least.
  */
-function refineFit(line: FittedLine, beatFrames: number[]): FittedLine {
-  const kept = beatFrames.filter(
-    (frame) => Math.abs(residualOf(frame, line)) <= line.slope * OUTLIER_FRACTION,
-  );
+function searchGrid(novelty: Float32Array, periodFrames: number): GridLine {
+  const pivot = novelty.length / 2;
+  const coarseStep = (periodFrames * TEMPO_SEARCH_FRACTION) / COARSE_TEMPO_STEPS;
+  const coarse = bestGridIn(novelty, {
+    pivot,
+    slopes: stepsAround(periodFrames, coarseStep, COARSE_TEMPO_STEPS),
+    phases: stepsAround(0, COARSE_PHASE_STEP_FRAMES, Math.ceil(periodFrames / 2)),
+  });
 
-  if (kept.length < 4) {
-    return line;
+  return bestGridIn(novelty, {
+    pivot,
+    slopes: stepsAround(coarse.slope, coarseStep / FINE_TEMPO_STEPS, FINE_TEMPO_STEPS),
+    phases: stepsAround(
+      coarse.intercept - pivot,
+      FINE_PHASE_STEP_FRAMES,
+      COARSE_PHASE_STEP_FRAMES / FINE_PHASE_STEP_FRAMES,
+    ),
+  });
+}
+
+function bestGridIn(novelty: Float32Array, candidates: GridCandidates): GridLine {
+  let best: GridLine = { slope: candidates.slopes[0], intercept: candidates.pivot };
+  let bestScore = -Infinity;
+
+  for (const slope of candidates.slopes) {
+    const scored = bestPhaseFor(novelty, slope, candidates);
+
+    if (scored.score <= bestScore) continue;
+
+    bestScore = scored.score;
+    best = scored.line;
   }
 
-  return leastSquares(kept, line);
+  return best;
 }
 
-function residualOf(frame: number, line: FittedLine): number {
-  return frame - (line.intercept + beatIndexOf(frame, line) * line.slope);
-}
+function bestPhaseFor(novelty: Float32Array, slope: number, candidates: GridCandidates): ScoredLine {
+  let best: ScoredLine = { line: { slope, intercept: candidates.pivot }, score: -Infinity };
 
-function beatIndexOf(frame: number, line: FittedLine): number {
-  return Math.round((frame - line.intercept) / line.slope);
-}
+  for (const phase of candidates.phases) {
+    const line = { slope, intercept: candidates.pivot + phase };
+    const score = gridScore(line, novelty);
 
-function leastSquares(frames: number[], line: FittedLine): FittedLine {
-  const indices = frames.map((frame) => beatIndexOf(frame, line));
-  const meanIndex = average(indices);
-  const meanFrame = average(frames);
-  let covariance = 0;
-  let variance = 0;
+    if (score <= best.score) continue;
 
-  for (let index = 0; index < frames.length; index++) {
-    covariance += (indices[index] - meanIndex) * (frames[index] - meanFrame);
-    variance += (indices[index] - meanIndex) * (indices[index] - meanIndex);
+    best = { line, score };
   }
 
-  if (variance <= 0) {
-    return line;
+  return best;
+}
+
+function stepsAround(center: number, step: number, stepsEachSide: number): number[] {
+  const values: number[] = [];
+
+  for (let index = -stepsEachSide; index <= stepsEachSide; index++) {
+    values.push(center + index * step);
   }
 
-  return fittedFrom(covariance / variance, meanIndex, meanFrame);
+  return values;
 }
 
-function fittedFrom(slope: number, meanIndex: number, meanFrame: number): FittedLine {
-  return { slope, intercept: meanFrame - slope * meanIndex };
-}
-
-/**
- * Tracked beats sit on whole frames, so a true period of 34.4 frames shows up
- * as a mix of 34s and 35s. Averaging the plausible gaps recovers the fraction,
- * which the least squares passes then need only polish; seeding them with a
- * whole number instead locks the tempo onto the frame grid.
- */
-function robustMeanGap(beatFrames: number[]): number {
-  const gaps = gapsBetween(beatFrames);
-  const median = medianOf(gaps);
-  const plausible = gaps.filter((gap) => gap >= median * 0.7 && gap <= median * 1.3);
-
-  if (plausible.length === 0) {
-    return median;
-  }
-
-  return average(plausible);
-}
-
-function gapsBetween(beatFrames: number[]): number[] {
-  const gaps: number[] = [];
-
-  for (let index = 1; index < beatFrames.length; index++) {
-    gaps.push(beatFrames[index] - beatFrames[index - 1]);
-  }
-
-  return gaps;
-}
-
-function medianOf(values: number[]): number {
-  const sorted = [...values].sort((first, second) => first - second);
-
-  return sorted[Math.floor(sorted.length / 2)];
-}
-
-function average(values: number[]): number {
+/** Mean rather than total, so a faster grid gains nothing from having more beats. */
+function gridScore(line: GridLine, novelty: Float32Array): number {
+  const first = Math.ceil(-line.intercept / line.slope);
+  const last = Math.floor((novelty.length - 1 - line.intercept) / line.slope);
   let total = 0;
 
-  for (const value of values) {
-    total += value;
+  for (let index = first; index <= last; index++) {
+    total += noveltyAt(novelty, line.intercept + index * line.slope);
   }
 
-  return total / values.length;
+  return total / Math.max(1, last - first + 1);
 }
 
-function gridFromLine(line: FittedLine, frameRate: number, durationSec: number): BeatGrid | null {
+/** Clamped, since rounding can put the first beat a hair before frame zero. */
+function noveltyAt(novelty: Float32Array, frame: number): number {
+  const lower = Math.min(novelty.length - 1, Math.max(0, Math.floor(frame)));
+  const upper = Math.min(novelty.length - 1, lower + 1);
+  const fraction = frame - lower;
+
+  return novelty[lower] * (1 - fraction) + novelty[upper] * fraction;
+}
+
+function gridFromLine(line: GridLine, frameRate: number, durationSec: number): BeatGrid | null {
   const beatPeriodSec = line.slope / frameRate;
 
   if (!Number.isFinite(beatPeriodSec) || beatPeriodSec <= 0) {
@@ -430,7 +332,7 @@ function gridFromLine(line: FittedLine, frameRate: number, durationSec: number):
   };
 }
 
-/** The tracker may start mid-track, so the grid is walked back to its first beat. */
+/** The grid is found around the middle of the track, so it is walked back to its first beat. */
 function wrapIntoFirstPeriod(offsetSec: number, beatPeriodSec: number): number {
   let firstBeatSec = offsetSec % beatPeriodSec;
 
@@ -439,45 +341,4 @@ function wrapIntoFirstPeriod(offsetSec: number, beatPeriodSec: number): number {
   }
 
   return firstBeatSec;
-}
-
-// ── Downbeat ────────────────────────────────────────────────────────────────
-
-/** The bar starts where the low register hits hardest, which is the kick. */
-function findDownbeatPhase(grid: BeatGrid, onsets: Onset[]): number {
-  const lowOnsets = onsets.filter((onset) => onset.voice === "low");
-  let bestPhase = 0;
-  let bestScore = -1;
-
-  for (let phase = 0; phase < BEATS_PER_BAR; phase++) {
-    const score = phaseScore(grid, lowOnsets, phase);
-
-    if (score <= bestScore) continue;
-
-    bestScore = score;
-    bestPhase = phase;
-  }
-
-  return bestPhase;
-}
-
-function phaseScore(grid: BeatGrid, lowOnsets: Onset[], phase: number): number {
-  let score = 0;
-
-  for (const onset of lowOnsets) {
-    const beatPosition = (onset.timeSec - grid.firstBeatSec) / grid.beatPeriodSec;
-    const nearestBeat = Math.round(beatPosition);
-    const errorSec = Math.abs(beatPosition - nearestBeat) * grid.beatPeriodSec;
-
-    if (errorSec > DOWNBEAT_MATCH_SEC) continue;
-    if (modulo(nearestBeat, BEATS_PER_BAR) !== phase) continue;
-
-    score += onset.strength;
-  }
-
-  return score;
-}
-
-function modulo(value: number, divisor: number): number {
-  return ((value % divisor) + divisor) % divisor;
 }

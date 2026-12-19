@@ -1,6 +1,6 @@
 import { detectOnsets } from "./dsp/onsets";
 import { computeSpectrogram } from "./dsp/spectrogram";
-import { findSections, type Section } from "./dsp/structure";
+import { findDownbeatPhase, findSections, type Section } from "./dsp/structure";
 import { trackBeats, type BeatGrid } from "./dsp/tempo";
 import { quantizeOnsets, type GridOnset } from "./generator/quantize";
 
@@ -25,11 +25,13 @@ export function analyzeAudio(mono: Float32Array, sampleRate: number): AudioAnaly
   }
 
   const detection = detectOnsets(spectrogram);
-  const grid = trackBeats(detection.novelty, detection.frameRate, durationSec, detection.onsets);
+  const grid = trackBeats(detection.novelty, detection.frameRate, durationSec);
 
   if (!grid) {
     return emptyAnalysis(durationSec);
   }
+
+  grid.downbeatPhase = findDownbeatPhase(spectrogram, grid);
 
   return {
     durationSec,
