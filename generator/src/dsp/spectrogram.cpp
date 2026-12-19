@@ -182,7 +182,7 @@ int countFrames(int sampleCount, int hopSize) {
         return 0;
     }
 
-    return (sampleCount - FFT_SIZE) / hopSize + 1;
+    return (sampleCount - 1) / hopSize + 1;
 }
 
 std::vector<float> buildHannWindow(int size) {
@@ -195,13 +195,26 @@ std::vector<float> buildHannWindow(int size) {
     return window;
 }
 
+// A centred window hangs off both ends of the track, where it reads silence.
+float sampleOrSilence(const std::vector<float>& samples, int index) {
+    if (index < 0 || index >= countOf(samples)) {
+        return 0.0f;
+    }
+
+    return samples[index];
+}
+
+// Every consumer reads frame f as time f / frameRate, so the window is centred
+// there. A window starting at that time puts every onset half a window early.
 void applyWindow(
     const std::vector<float>& samples,
-    int start,
+    int center,
     const std::vector<float>& window,
     std::vector<float>& into) {
+    const int start = center - countOf(window) / 2;
+
     for (int index = 0; index < countOf(window); index++) {
-        into[index] = static_cast<float>(static_cast<double>(samples[start + index]) * window[index]);
+        into[index] = static_cast<float>(static_cast<double>(sampleOrSilence(samples, start + index)) * window[index]);
     }
 }
 
