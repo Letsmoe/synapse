@@ -12,7 +12,7 @@ vars:
   APK: frontend/android/app/build/outputs/apk/debug/app-debug.apk
   DEMO_TRACK: Metrik - We Are The Energy.mp3
   APP: app
-  APP_APK: app/composeApp/build/outputs/apk/debug/composeApp-debug.apk
+  APP_APK: app/androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 env:
   # Gradle 8.14 cannot read JDK 26+ bytecode. Override if yours lives elsewhere.
@@ -76,7 +76,7 @@ tasks:
       - sh: test -d "$JAVA_HOME"
         msg: "JAVA_HOME ($JAVA_HOME) does not exist. Install JDK 21 or set JAVA_HOME."
     cmds:
-      - ./gradlew :composeApp:testDebugUnitTest
+      - ./gradlew :shared:testAndroidHostTest
 
   # ── Web ──────────────────────────────────────────────────────────────────
 
@@ -170,7 +170,7 @@ tasks:
       - sh: test -d "$JAVA_HOME"
         msg: "JAVA_HOME ($JAVA_HOME) does not exist. Install JDK 21 or set JAVA_HOME."
     cmds:
-      - ./gradlew :composeApp:assembleDebug
+      - ./gradlew :androidApp:assembleDebug
       - 'echo "APK: {{.APP_APK}}"'
 
   app:android:install:
@@ -201,7 +201,7 @@ tasks:
       - rm -rf {{.FRONTEND}}/dist
       - rm -rf {{.FRONTEND}}/android/app/build
       - rm -rf {{.FRONTEND}}/android/build
-      - rm -rf {{.APP}}/build {{.APP}}/composeApp/build {{.APP}}/composeApp/.cxx
+      - rm -rf {{.APP}}/build {{.APP}}/shared/build {{.APP}}/androidApp/build {{.APP}}/androidApp/.cxx
 
   clean:all:
     desc: Remove build output and installed dependencies

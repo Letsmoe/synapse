@@ -15,8 +15,9 @@
 
 # Kotlin app (app/)
 /app/build/
-/app/composeApp/build/
-/app/composeApp/.cxx/
+/app/shared/build/
+/app/androidApp/build/
+/app/androidApp/.cxx/
 /app/.gradle/
 /app/.kotlin/
 /app/local.properties

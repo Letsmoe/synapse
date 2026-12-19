@@ -1,9 +1,8 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 
 plugins {
-    alias(libs.plugins.androidApplication)
     alias(libs.plugins.kotlinMultiplatform)
+    alias(libs.plugins.androidKotlinMultiplatformLibrary)
     alias(libs.plugins.composeCompiler)
     alias(libs.plugins.composeMultiplatform)
 }
@@ -16,7 +15,7 @@ val isMacHost = System.getProperty("os.name").startsWith("Mac")
 // macOS can build it; other hosts skip the iOS targets entirely.
 fun registerIosTarget(iosTarget: KotlinNativeTarget, iosSdkName: String) {
     iosTarget.binaries.framework {
-        baseName = "ComposeApp"
+        baseName = "Shared"
         isStatic = true
     }
 
@@ -42,10 +41,12 @@ fun registerIosTarget(iosTarget: KotlinNativeTarget, iosSdkName: String) {
 }
 
 kotlin {
-    androidTarget {
-        compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_17)
-        }
+    android {
+        namespace = "com.letsmoe.synapse.shared"
+        compileSdk = libs.versions.androidCompileSdk.get().toInt()
+        minSdk = libs.versions.androidMinSdk.get().toInt()
+
+        withHostTestBuilder {}
     }
 
     registerIosTarget(iosArm64(), iosSdkName = "iphoneos")
@@ -53,62 +54,13 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation(compose.runtime)
-            implementation(compose.ui)
-            implementation(compose.foundation)
+            implementation(libs.composeRuntime)
+            implementation(libs.composeUi)
+            implementation(libs.composeFoundation)
             implementation(libs.kotlinxCoroutinesCore)
-        }
-        androidMain.dependencies {
-            implementation(libs.androidxActivityCompose)
         }
         commonTest.dependencies {
             implementation(libs.kotlinTest)
-        }
-    }
-}
-
-android {
-    namespace = "com.letsmoe.synapse"
-    compileSdk = libs.versions.androidCompileSdk.get().toInt()
-    ndkVersion = "29.0.14206865"
-
-    defaultConfig {
-        applicationId = "com.letsmoe.synapse"
-        minSdk = libs.versions.androidMinSdk.get().toInt()
-        targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
-
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
-        }
-
-        externalNativeBuild {
-            cmake {
-                arguments += listOf("-DANDROID_STL=c++_shared")
-            }
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/androidMain/cpp/CMakeLists.txt")
-            version = "3.31.6"
-        }
-    }
-
-    buildFeatures {
-        prefab = true
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    packaging {
-        resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
 }
