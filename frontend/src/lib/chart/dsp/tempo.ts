@@ -315,9 +315,32 @@ interface FittedLine {
  * track, and a few per cent of tempo error drifts seconds by the last chorus.
  */
 function fitLine(beatFrames: number[]): FittedLine {
-  const seed = { slope: robustMeanGap(beatFrames), intercept: beatFrames[0] };
+  const slope = robustMeanGap(beatFrames);
+  const seed = { slope, intercept: bestSupportedAnchor(beatFrames, slope) };
 
   return refineFit(refineFit(seed, beatFrames), beatFrames);
+}
+
+/**
+ * The tracker always extends its chain back to the start of the track, so its
+ * first beats can sit in a silent or beatless intro at an arbitrary phase. A
+ * line seeded there rejects every real beat as an outlier and keeps the wrong
+ * phase for the whole track, so the seed is the beat most others agree with.
+ */
+function bestSupportedAnchor(beatFrames: number[], slope: number): number {
+  let bestAnchor = beatFrames[0];
+  let bestSupport = -1;
+
+  for (const anchor of beatFrames) {
+    const support = inliersOf(beatFrames, { slope, intercept: anchor }).length;
+
+    if (support <= bestSupport) continue;
+
+    bestSupport = support;
+    bestAnchor = anchor;
+  }
+
+  return bestAnchor;
 }
 
 /**
@@ -326,15 +349,19 @@ function fitLine(beatFrames: number[]): FittedLine {
  * lets the fit survive a breakdown where the tracker skipped beats entirely.
  */
 function refineFit(line: FittedLine, beatFrames: number[]): FittedLine {
-  const kept = beatFrames.filter(
-    (frame) => Math.abs(residualOf(frame, line)) <= line.slope * OUTLIER_FRACTION,
-  );
+  const kept = inliersOf(beatFrames, line);
 
   if (kept.length < 4) {
     return line;
   }
 
   return leastSquares(kept, line);
+}
+
+function inliersOf(beatFrames: number[], line: FittedLine): number[] {
+  return beatFrames.filter(
+    (frame) => Math.abs(residualOf(frame, line)) <= line.slope * OUTLIER_FRACTION,
+  );
 }
 
 function residualOf(frame: number, line: FittedLine): number {

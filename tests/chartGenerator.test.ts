@@ -1,5 +1,6 @@
 import { test, expect, describe } from "bun:test";
 import { analyzeAudio, type AudioAnalysis } from "../frontend/src/lib/chart/analyze";
+import type { BeatGrid } from "../frontend/src/lib/chart/dsp/tempo";
 import { buildChart } from "../frontend/src/lib/chart/generator/chart";
 import { DIFFICULTIES, specForDifficulty } from "../frontend/src/lib/chart/generator/difficulty";
 import { getScanLineY, tickToSeconds } from "../frontend/src/lib/game/chart";
@@ -9,6 +10,15 @@ import { SAMPLE_RATE, synthesizeTrack, type BarLayer } from "./synthesizeTrack";
 
 const TRACK_BPM = 128;
 const OFFSET_SEC = 0.25;
+
+// Lead-ins at which the tracker's first beat lands well off the pulse, which
+// the grid must not inherit.
+const LEAD_IN_BPM = 118;
+const LEAD_IN_SEC = [0.37, 0.8, 1.9];
+
+// About one and a half analysis frames. A grid this far off is not felt; one
+// a few frames off makes every note visibly early or late.
+const GRID_TOLERANCE_SEC = 0.015;
 
 const FULL_BAR: BarLayer[] = ["kick", "snare", "hats"];
 const KICK_BAR: BarLayer[] = ["kick"];
@@ -33,10 +43,18 @@ describe("audio analysis", () => {
   });
 
   test("locks the beat grid onto the first beat", () => {
-    const { firstBeatSec, beatPeriodSec } = analysis.grid!;
-    const phase = Math.abs(((OFFSET_SEC - firstBeatSec) / beatPeriodSec) % 1);
+    expect(gridPhaseErrorSec(analysis.grid!, OFFSET_SEC)).toBeLessThan(GRID_TOLERANCE_SEC);
+  });
 
-    expect(Math.min(phase, 1 - phase) * beatPeriodSec).toBeLessThan(0.03);
+  test.each(LEAD_IN_SEC)("keeps the grid on the beat after a %ps lead-in", (leadInSec) => {
+    const delayed = synthesizeTrack({
+      bpm: LEAD_IN_BPM,
+      offsetSec: leadInSec,
+      bars: repeatBar(FULL_BAR, 48),
+    });
+    const grid = analyzeAudio(delayed.mono, SAMPLE_RATE).grid!;
+
+    expect(gridPhaseErrorSec(grid, leadInSec)).toBeLessThan(GRID_TOLERANCE_SEC);
   });
 
   test("quantizes onsets onto known subdivisions", () => {
@@ -221,6 +239,13 @@ describe("musical structure", () => {
 });
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Distance from the grid's beats to the true beats, to whichever is nearest. */
+function gridPhaseErrorSec(grid: BeatGrid, offsetSec: number): number {
+  const phase = Math.abs(((offsetSec - grid.firstBeatSec) / grid.beatPeriodSec) % 1);
+
+  return Math.min(phase, 1 - phase) * grid.beatPeriodSec;
+}
 
 function startTickOf(note: ChartNote): number {
   if (note.nodes && note.nodes.length > 0) {
