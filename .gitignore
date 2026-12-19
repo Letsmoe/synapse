@@ -12,3 +12,15 @@
 
 # Native generator build output
 /generator/build/
+
+# Kotlin app (app/)
+/app/build/
+/app/composeApp/build/
+/app/composeApp/.cxx/
+/app/.gradle/
+/app/.kotlin/
+/app/local.properties
+/app/.idea/
+/app/captures/
+*.iml
+xcuserdata/

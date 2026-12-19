@@ -1,0 +1,5 @@
+headers = synapse/generator_c.h
+headerFilter = synapse/**
+package = com.letsmoe.synapse.nativegenerator
+language = C
+strictEnums = SynapseStatus SynapseDifficulty SynapseNoteType

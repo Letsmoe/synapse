@@ -11,6 +11,8 @@ vars:
   ACTIVITY: com.letsmoe.synapse/.MainActivity
   APK: frontend/android/app/build/outputs/apk/debug/app-debug.apk
   DEMO_TRACK: Metrik - We Are The Energy.mp3
+  APP: app
+  APP_APK: app/composeApp/build/outputs/apk/debug/composeApp-debug.apk
 
 env:
   # Gradle 8.14 cannot read JDK 26+ bytecode. Override if yours lives elsewhere.
@@ -53,10 +55,11 @@ tasks:
   # ── Chart generator ──────────────────────────────────────────────────────
 
   test:
-    desc: Run every test suite (TS chart checks and the native generator)
+    desc: Run every test suite (TS chart checks, native generator, Kotlin app)
     cmds:
       - bun test
       - task: test:generator
+      - task: test:app
 
   test:generator:
     desc: Build the C++ chart generator and run its CTest suite
@@ -65,6 +68,15 @@ tasks:
       - cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - cmake --build build --parallel
       - ctest --test-dir build --output-on-failure
+
+  test:app:
+    desc: Run the Kotlin app's JVM unit tests
+    dir: "{{.APP}}"
+    preconditions:
+      - sh: test -d "$JAVA_HOME"
+        msg: "JAVA_HOME ($JAVA_HOME) does not exist. Install JDK 21 or set JAVA_HOME."
+    cmds:
+      - ./gradlew :composeApp:testDebugUnitTest
 
   # ── Web ──────────────────────────────────────────────────────────────────
 
@@ -149,6 +161,38 @@ tasks:
     cmds:
       - adb uninstall {{.PACKAGE_ID}}
 
+  # ── Kotlin app (app/) ────────────────────────────────────────────────────
+
+  app:android:build:
+    desc: Assemble the Kotlin app's debug APK
+    dir: "{{.APP}}"
+    preconditions:
+      - sh: test -d "$JAVA_HOME"
+        msg: "JAVA_HOME ($JAVA_HOME) does not exist. Install JDK 21 or set JAVA_HOME."
+    cmds:
+      - ./gradlew :composeApp:assembleDebug
+      - 'echo "APK: {{.APP_APK}}"'
+
+  app:android:install:
+    desc: Install the Kotlin app's debug APK on the connected device
+    deps: [app:android:build]
+    preconditions:
+      - sh: test -n "$(adb devices | sed '1d' | grep -w device)"
+        msg: "No device connected. Enable USB debugging and check `adb devices`."
+    cmds:
+      - adb install -r "{{.APP_APK}}"
+
+  app:android:run:
+    desc: Build, install and launch the Kotlin app on the device
+    deps: [app:android:install]
+    cmds:
+      - adb shell am start -n {{.ACTIVITY}}
+
+  app:android:uninstall:
+    desc: Remove the Kotlin app from the connected device
+    cmds:
+      - adb uninstall {{.PACKAGE_ID}}
+
   # ── Housekeeping ─────────────────────────────────────────────────────────
 
   clean:
@@ -157,6 +201,7 @@ tasks:
       - rm -rf {{.FRONTEND}}/dist
       - rm -rf {{.FRONTEND}}/android/app/build
       - rm -rf {{.FRONTEND}}/android/build
+      - rm -rf {{.APP}}/build {{.APP}}/composeApp/build {{.APP}}/composeApp/.cxx
 
   clean:all:
     desc: Remove build output and installed dependencies
