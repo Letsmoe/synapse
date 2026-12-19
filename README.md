@@ -70,10 +70,10 @@ The generator is plain TypeScript, so its rules are checked without a browser.
 From the repo root:
 
 ```sh
-bun test
+go-task test
 ```
 
-The tests synthesize drum tracks with known hit times and assert that the
+This runs `bun test` and the C++ generator's CTest suite. The TS tests synthesize drum tracks with known hit times and assert that the
 recovered tempo, the onset placement and each difficulty's own limits hold.
 
 ### Android (Capacitor)

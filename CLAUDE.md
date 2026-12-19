@@ -47,7 +47,7 @@ After completing your changes, and before committing:
    fixes need one; pure refactors and comment/style edits do not. If you
    decide no new test is needed, say so in one sentence. New tests go in
    the `tests/` directory.
-2. Run `bun test` regardless of whether you wrote a new test. Playwright
+2. Run `go-task test` regardless of whether you wrote a new test. Playwright
    tests take their base URL from the Playwright config — never hardcode
    URLs in test files, even if existing tests do.
 3. If tests fail, fix the code until they pass. Never delete, skip,

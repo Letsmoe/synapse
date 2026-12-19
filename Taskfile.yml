@@ -53,9 +53,18 @@ tasks:
   # ── Chart generator ──────────────────────────────────────────────────────
 
   test:
-    desc: Run the chart generator checks against synthesized drum tracks
+    desc: Run every test suite (TS chart checks and the native generator)
     cmds:
       - bun test
+      - task: test:generator
+
+  test:generator:
+    desc: Build the C++ chart generator and run its CTest suite
+    dir: generator
+    cmds:
+      - cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - cmake --build build --parallel
+      - ctest --test-dir build --output-on-failure
 
   # ── Web ──────────────────────────────────────────────────────────────────
 
