@@ -27,6 +27,8 @@ export interface RuntimeNote {
   pixelX: number;
   pixelY: number;
   endPixelY: number;    // for holds: where tail ends; equals pixelY otherwise
+  /** A hold the scan line turns around on before it ends; its tail runs the full play height. */
+  spansPages: boolean;
   timeSeconds: number;
   endTimeSeconds: number;
   hit: boolean;

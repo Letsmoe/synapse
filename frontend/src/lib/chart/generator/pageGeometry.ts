@@ -1,13 +1,14 @@
 import type { BeatGrid } from "../dsp/tempo";
-import { SLOTS_PER_BEAT } from "./select";
 
+/** Every grid position is a whole number of twelfths, the common denominator of 1/3 and 1/4. */
+export const SLOTS_PER_BEAT = 12;
 export const TIME_BASE = 480;
 export const TICKS_PER_SLOT = TIME_BASE / SLOTS_PER_BEAT;
 
 // A page spans a bar. Fast songs turn the page every half bar instead, so the
 // scan line keeps pace with the music rather than crawling through a bar.
-const BAR_PAGE_BEATS = 4;
-const HALF_BAR_PAGE_BEATS = 2;
+export const BAR_PAGE_BEATS = 4;
+export const HALF_BAR_PAGE_BEATS = 2;
 const HALF_BAR_PAGES_ABOVE_BPM = 150;
 
 export function beatsPerPageFor(bpm: number): number {
@@ -29,17 +30,66 @@ export interface PageTurns {
   leadInSlot: number;
   /** Where the first regular page starts. */
   firstPageSlot: number;
+  /** Runs of pages of one length, in order; the first starts at firstPageSlot. */
+  stretches: PageStretch[];
+}
+
+export interface PageStretch {
+  fromSlot: number;
+  /** The index of the stretch's first page. */
+  firstPage: number;
   slotsPerPage: number;
 }
 
-export function pageTurnsOf(grid: BeatGrid): PageTurns {
-  const beatsPerPage = beatsPerPageFor(grid.bpm);
+/** From fromBeat on, pages last beatsPerPage beats. */
+export interface PageSpeed {
+  fromBeat: number;
+  beatsPerPage: number;
+}
 
-  return {
-    leadInSlot: -offsetTicksOf(grid) / TICKS_PER_SLOT,
-    firstPageSlot: (grid.downbeatPhase % beatsPerPage) * SLOTS_PER_BEAT,
-    slotsPerPage: beatsPerPage * SLOTS_PER_BEAT,
-  };
+/** The beat grid a chart is laid out on, with the pages the scan line turns on. */
+export interface PagedGrid extends BeatGrid {
+  turns: PageTurns;
+}
+
+export function pageTurnsOf(grid: BeatGrid): PageTurns {
+  return pageTurnsWith(grid, [{ fromBeat: 0, beatsPerPage: beatsPerPageFor(grid.bpm) }]);
+}
+
+/**
+ * Pages at each speed from its beat on. The first speed sets the first page;
+ * each later one takes over on the first bar line at or after its beat, which
+ * pages of every length turn on.
+ */
+export function pageTurnsWith(grid: BeatGrid, speeds: PageSpeed[]): PageTurns {
+  const firstBeatsPerPage = speeds[0].beatsPerPage;
+  const firstPageSlot = (grid.downbeatPhase % firstBeatsPerPage) * SLOTS_PER_BEAT;
+  const stretches = [{ fromSlot: firstPageSlot, firstPage: 0, slotsPerPage: firstBeatsPerPage * SLOTS_PER_BEAT }];
+
+  for (const speed of speeds.slice(1)) {
+    addStretch(stretches, barLineFrom(speed.fromBeat, grid) * SLOTS_PER_BEAT, speed.beatsPerPage * SLOTS_PER_BEAT);
+  }
+
+  return { leadInSlot: -offsetTicksOf(grid) / TICKS_PER_SLOT, firstPageSlot, stretches };
+}
+
+function addStretch(stretches: PageStretch[], fromSlot: number, slotsPerPage: number): void {
+  const last = stretches[stretches.length - 1];
+
+  if (fromSlot <= last.fromSlot || slotsPerPage === last.slotsPerPage) {
+    return;
+  }
+
+  const firstPage = last.firstPage + (fromSlot - last.fromSlot) / last.slotsPerPage;
+
+  stretches.push({ fromSlot, firstPage, slotsPerPage });
+}
+
+/** The first bar line at or after a beat. */
+export function barLineFrom(beat: number, grid: BeatGrid): number {
+  const bars = Math.ceil((beat - grid.downbeatPhase) / BAR_PAGE_BEATS);
+
+  return grid.downbeatPhase + bars * BAR_PAGE_BEATS;
 }
 
 /** Ticks count from the start of the track, slots from the first beat. */
@@ -66,10 +116,11 @@ export function scanYAt(slot: number, turns: PageTurns): number {
     return 1 - (slot - turns.leadInSlot) / (turns.firstPageSlot - turns.leadInSlot);
   }
 
-  const page = pageOfSlot(slot, turns);
-  const phase = (slot - turns.firstPageSlot - page * turns.slotsPerPage) / turns.slotsPerPage;
+  const stretch = stretchAt(slot, turns);
+  const pageInStretch = Math.floor((slot - stretch.fromSlot) / stretch.slotsPerPage);
+  const phase = (slot - stretch.fromSlot - pageInStretch * stretch.slotsPerPage) / stretch.slotsPerPage;
 
-  if (runsDownward(page)) {
+  if (runsDownward(stretch.firstPage + pageInStretch)) {
     return phase;
   }
 
@@ -121,13 +172,56 @@ function foldEdgesBetween(fromSlot: number, toSlot: number, turns: PageTurns): n
   return [0];
 }
 
+/** Consecutive slots grouped by the page they fall on. */
+export function slotsByPage(slots: number[], turns: PageTurns): number[][] {
+  const groups: number[][] = [];
+  let lastPage = Number.NaN;
+
+  for (const slot of slots) {
+    const page = pageOfSlot(slot, turns);
+
+    if (page !== lastPage) groups.push([]);
+
+    groups[groups.length - 1].push(slot);
+    lastPage = page;
+  }
+
+  return groups;
+}
+
 /** The lead-in counts as page -1, which like every odd page runs upwards. */
-function pageOfSlot(slot: number, turns: PageTurns): number {
+export function pageOfSlot(slot: number, turns: PageTurns): number {
   if (slot < turns.firstPageSlot) {
     return -1;
   }
 
-  return Math.floor((slot - turns.firstPageSlot) / turns.slotsPerPage);
+  const stretch = stretchAt(slot, turns);
+
+  return stretch.firstPage + Math.floor((slot - stretch.fromSlot) / stretch.slotsPerPage);
+}
+
+/** How long the page a slot falls on lasts; the lead-in counts as a page of the first length. */
+export function slotsPerPageAt(slot: number, turns: PageTurns): number {
+  return stretchAt(slot, turns).slotsPerPage;
+}
+
+/** The scan line runs top to bottom on even pages, bottom to top on odd ones and the lead-in. */
+export function scanDirectionOf(page: number): number {
+  if (runsDownward(page)) {
+    return -1;
+  }
+
+  return 1;
+}
+
+function stretchAt(slot: number, turns: PageTurns): PageStretch {
+  let found = turns.stretches[0];
+
+  for (const stretch of turns.stretches) {
+    if (stretch.fromSlot <= slot) found = stretch;
+  }
+
+  return found;
 }
 
 function runsDownward(page: number): boolean {

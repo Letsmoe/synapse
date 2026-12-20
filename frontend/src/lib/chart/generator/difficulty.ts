@@ -22,16 +22,18 @@ export interface DifficultySpec {
   /** Ceiling on the share of a section's notes that may be holds. */
   holdShare: number;
   allowDrags: boolean;
-  /** Shortest run of evenly spaced notes that becomes a drag instead of taps. */
+  /** Fewest notes of a steady stream that one sweep takes; shorter runs stay taps. */
   minDragNotes: number;
-  /** Ceiling on the share of a section's slots that drags may swallow. */
+  /** Ceiling on the share of a section's note budget that drag nodes may take. */
   dragShare: number;
-  /** Budget for how far a hand may travel across the playfield per second. */
-  handSpeedPerSecond: number;
   /** Combined strength a grid position needs before it widens into a chord. */
   chordStrength: number;
   /** Ceiling on the share of a section's slots that may play as chords. */
   chordShare: number;
+  /** Whether pages may turn faster in loud sections and slower in quiet ones. */
+  changesPageSpeed: boolean;
+  /** Whether a bridge glides: long, slow drags across whole pages rather than taps. */
+  glidesBridges: boolean;
 }
 
 const SPECS: Record<Difficulty, DifficultySpec> = {
@@ -46,9 +48,10 @@ const SPECS: Record<Difficulty, DifficultySpec> = {
     allowDrags: false,
     minDragNotes: 99,
     dragShare: 0.0,
-    handSpeedPerSecond: 0.55,
     chordStrength: 2,
     chordShare: 0.0,
+    changesPageSpeed: false,
+    glidesBridges: false,
   },
   normal: {
     voices: ["low", "mid"],
@@ -59,41 +62,44 @@ const SPECS: Record<Difficulty, DifficultySpec> = {
     allowHolds: true,
     holdShare: 0.1,
     allowDrags: true,
-    minDragNotes: 5,
-    dragShare: 0.12,
-    handSpeedPerSecond: 0.85,
+    minDragNotes: 4,
+    dragShare: 0.15,
     chordStrength: 1.5,
     chordShare: 0.06,
+    changesPageSpeed: false,
+    glidesBridges: false,
   },
   hard: {
     voices: ["low", "mid", "high"],
     allowedSubdivisions: [1, 2, 3],
     targetNotesPerSecond: 3.5,
     minNoteIntervalSec: 0.14,
-    maxNotesPerTick: 3,
+    maxNotesPerTick: 2,
     allowHolds: true,
     holdShare: 0.08,
     allowDrags: true,
-    minDragNotes: 3,
-    dragShare: 0.18,
-    handSpeedPerSecond: 1.25,
+    minDragNotes: 4,
+    dragShare: 0.25,
     chordStrength: 1.3,
     chordShare: 0.1,
+    changesPageSpeed: false,
+    glidesBridges: true,
   },
   expert: {
     voices: ["low", "mid", "high"],
     allowedSubdivisions: [1, 2, 3, 4],
     targetNotesPerSecond: 5,
     minNoteIntervalSec: 0.1,
-    maxNotesPerTick: 3,
+    maxNotesPerTick: 2,
     allowHolds: true,
     holdShare: 0.06,
     allowDrags: true,
-    minDragNotes: 3,
-    dragShare: 0.22,
-    handSpeedPerSecond: 1.7,
+    minDragNotes: 4,
+    dragShare: 0.32,
     chordStrength: 1.15,
     chordShare: 0.14,
+    changesPageSpeed: false,
+    glidesBridges: true,
   },
   chaos: {
     voices: ["low", "mid", "high"],
@@ -104,11 +110,12 @@ const SPECS: Record<Difficulty, DifficultySpec> = {
     allowHolds: true,
     holdShare: 0.05,
     allowDrags: true,
-    minDragNotes: 3,
-    dragShare: 0.28,
-    handSpeedPerSecond: 2.2,
+    minDragNotes: 4,
+    dragShare: 0.4,
     chordStrength: 1,
     chordShare: 0.18,
+    changesPageSpeed: true,
+    glidesBridges: true,
   },
 };
 

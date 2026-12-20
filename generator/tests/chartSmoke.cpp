@@ -90,6 +90,8 @@ AudioAnalysis handWrittenAnalysis() {
         },
         .onsetsOnGrid = drumPattern(),
         .sections = {{.startBeat = 0, .endBeat = BEAT_COUNT, .intensity = 0.8, .repeatOfIndex = -1}},
+        .swells = {},
+        .loudness = {},
     };
 }
 

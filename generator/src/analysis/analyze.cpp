@@ -1,9 +1,11 @@
 #include <vector>
 
 #include "analysis/quantize.hpp"
+#include "dsp/loudness.hpp"
 #include "dsp/onsets.hpp"
 #include "dsp/spectrogram.hpp"
 #include "dsp/structure.hpp"
+#include "dsp/swells.hpp"
 #include "dsp/tempo.hpp"
 #include "synapse/generator.hpp"
 
@@ -11,7 +13,7 @@ namespace synapse {
 namespace {
 
 AudioAnalysis emptyAnalysis(double durationSec) {
-    return AudioAnalysis{durationSec, std::nullopt, {}, {}};
+    return AudioAnalysis{durationSec, std::nullopt, {}, {}, {}, {}};
 }
 
 }  // namespace
@@ -41,6 +43,8 @@ AudioAnalysis analyzeAudio(const std::vector<float>& mono, double sampleRate) {
         grid,
         quantizeOnsets(detection.onsets, *grid),
         findSections(spectrogram, *grid),
+        findSwells(spectrogram, *grid),
+        measureLoudness(spectrogram, *grid),
     };
 }
 

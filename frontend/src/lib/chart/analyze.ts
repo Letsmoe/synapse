@@ -1,6 +1,8 @@
+import { measureLoudness } from "./dsp/loudness";
 import { detectOnsets } from "./dsp/onsets";
 import { computeSpectrogram } from "./dsp/spectrogram";
 import { findDownbeatPhase, findSections, type Section } from "./dsp/structure";
+import { findSwells, type Swell } from "./dsp/swells";
 import { trackBeats, type BeatGrid } from "./dsp/tempo";
 import { quantizeOnsets, type GridOnset } from "./generator/quantize";
 
@@ -14,6 +16,9 @@ export interface AudioAnalysis {
   grid: BeatGrid | null;
   onsetsOnGrid: GridOnset[];
   sections: Section[];
+  swells: Swell[];
+  /** How much is going on at each beat, 0..1 relative to the rest of the track. */
+  loudness: number[];
 }
 
 export function analyzeAudio(mono: Float32Array, sampleRate: number): AudioAnalysis {
@@ -38,9 +43,11 @@ export function analyzeAudio(mono: Float32Array, sampleRate: number): AudioAnaly
     grid,
     onsetsOnGrid: quantizeOnsets(detection.onsets, grid),
     sections: findSections(spectrogram, grid),
+    swells: findSwells(spectrogram, grid),
+    loudness: measureLoudness(spectrogram, grid),
   };
 }
 
 function emptyAnalysis(durationSec: number): AudioAnalysis {
-  return { durationSec, grid: null, onsetsOnGrid: [], sections: [] };
+  return { durationSec, grid: null, onsetsOnGrid: [], sections: [], swells: [], loudness: [] };
 }

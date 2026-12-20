@@ -1,6 +1,6 @@
 import { Application } from "pixi.js";
 import type { Chart, ChartNote } from "./chart";
-import { tickToSeconds, getScanLineY } from "./chart";
+import { tickToSeconds, getScanLineY, crossesPageTurn } from "./chart";
 import type {
   RuntimeNote,
   RuntimeChainNode,
@@ -91,6 +91,7 @@ export class GameEngine {
     this.PLAY_TOP = topPx + clearance;
     this.PLAY_H = this.H - this.PLAY_TOP - botPx - clearance;
     this.scanner?.setPlayArea(this.PLAY_TOP, this.PLAY_H);
+    this.renderer?.setPlayArea(this.PLAY_TOP, this.PLAY_H);
     this.recomputeNotePixels();
   }
 
@@ -121,6 +122,7 @@ export class GameEngine {
     this.scanner = new Scanner(this.app);
     this.scanner.setPlayArea(this.PLAY_TOP, this.PLAY_H);
     this.renderer = new NoteRenderer(this.app, this.app.stage, this.W, this.H);
+    this.renderer.setPlayArea(this.PLAY_TOP, this.PLAY_H);
 
     this.judgment = new JudgmentSystem(this.state, (e) => {
       this.renderer!.triggerHit(e.noteId, e.result, e.x, e.y, e.noteType === NoteType.Chain);
@@ -166,6 +168,7 @@ export class GameEngine {
     const pixelX = x * this.W;
     const pixelY = this.PLAY_TOP + scanY * this.PLAY_H;
     const endPixelY = this.PLAY_TOP + endScanY * this.PLAY_H;
+    const spansPages = crossesPageTurn(timeSeconds, endTimeSeconds, chart.page_list, bpm, tb);
 
     let nodes: RuntimeChainNode[] | undefined;
     if (n.type === NoteType.Chain && n.nodes) {
@@ -193,6 +196,7 @@ export class GameEngine {
       pixelX,
       pixelY,
       endPixelY,
+      spansPages,
       timeSeconds,
       endTimeSeconds,
       hit: false,

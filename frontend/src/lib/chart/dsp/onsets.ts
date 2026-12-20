@@ -28,8 +28,25 @@ const LOCAL_MAX_RADIUS_SEC = 0.03;
 const MIN_ONSET_GAP_SEC = 0.045;
 
 const NORMALIZATION_PERCENTILE = 0.98;
-const SUSTAIN_DECAY_FRACTION = 0.4;
 const MAX_SUSTAIN_SEC = 4;
+// Sustain is followed in the bands the hit itself lit up, those carrying at
+// least this share of its strongest band's flux. The whole register stays
+// loud through any dense mix, so its total says nothing about one note.
+const ATTACK_BAND_SHARE = 0.25;
+// Each band is timed on its own, and the hit rings for as long as bands
+// carrying this share of its rise do. A drum landing on the same frame
+// splatters across every band and dies at once; it must not cut short the
+// chord it lands with.
+const RINGING_SHARE = 0.15;
+// The attack can keep rising for a few frames after the flux peaks.
+const ATTACK_PEAK_FRAMES = 3;
+// A note rings while what it added above the level before it stays above
+// this share of its peak.
+const SUSTAIN_DECAY_FRACTION = 0.5;
+// The same bands jumping by this share of the note's own rise again mean the
+// note was struck again: a repeated note is not a held one. Other instruments
+// hitting in other bands of the register leave the ring alone.
+const REATTACK_FRACTION = 0.5;
 
 export interface Onset {
   timeSec: number;
@@ -52,7 +69,6 @@ export interface OnsetDetection {
 interface VoiceCurves {
   flux: Float32Array[];
   centroid: Float32Array[];
-  energy: Float32Array[];
   frameCount: number;
   frameRate: number;
 }
@@ -61,8 +77,10 @@ export function detectOnsets(spectrogram: Spectrogram): OnsetDetection {
   const curves = computeVoiceCurves(spectrogram);
   const onsets: Onset[] = [];
 
+  const bandVoice = mapBandsToVoices(spectrogram);
+
   for (let voiceIndex = 0; voiceIndex < VOICES.length; voiceIndex++) {
-    onsets.push(...collectVoiceOnsets(curves, voiceIndex));
+    onsets.push(...collectVoiceOnsets(spectrogram, bandVoice, curves, voiceIndex));
   }
 
   onsets.sort((first, second) => first.timeSec - second.timeSec);
@@ -98,7 +116,6 @@ function allocateCurves(frameCount: number, frameRate: number): VoiceCurves {
   return {
     flux: perVoice(),
     centroid: perVoice(),
-    energy: perVoice(),
     frameCount,
     frameRate,
   };
@@ -199,7 +216,6 @@ function accumulateFrame(
 
     curves.flux[voice][frame] += fluxRow[band];
     curves.centroid[voice][frame] += fluxRow[band] * bandPitch[band];
-    curves.energy[voice][frame] += bandValue(spectrogram, frame, band);
   }
 }
 
@@ -251,16 +267,20 @@ function combineNovelty(curves: VoiceCurves): Float32Array {
 
 // ── Peak picking ────────────────────────────────────────────────────────────
 
-function collectVoiceOnsets(curves: VoiceCurves, voiceIndex: number): Onset[] {
+function collectVoiceOnsets(
+  spectrogram: Spectrogram,
+  bandVoice: Int8Array,
+  curves: VoiceCurves,
+  voiceIndex: number,
+): Onset[] {
   const flux = curves.flux[voiceIndex];
   const peaks = pickPeaks(flux, curves.frameRate);
-
   return peaks.map((frame) => ({
     timeSec: frame / curves.frameRate,
     voice: VOICES[voiceIndex],
     strength: flux[frame],
     pitchNorm: curves.centroid[voiceIndex][frame],
-    sustainSec: measureSustain(curves.energy[voiceIndex], frame, curves.frameRate),
+    sustainSec: measureSustain(spectrogram, attackBands(spectrogram, bandVoice, voiceIndex, frame), frame),
   }));
 }
 
@@ -311,16 +331,129 @@ function medianAround(curve: Float32Array, frame: number, radius: number): numbe
   return window[Math.floor(window.length / 2)];
 }
 
-/** How long the voice keeps ringing after the hit, which decides hold length. */
-function measureSustain(energy: Float32Array, frame: number, frameRate: number): number {
-  const floor = energy[frame] * SUSTAIN_DECAY_FRACTION;
-  const limit = Math.min(energy.length - 1, frame + Math.round(MAX_SUSTAIN_SEC * frameRate));
+// ── Sustain ─────────────────────────────────────────────────────────────────
 
-  for (let ahead = frame + 1; ahead <= limit; ahead++) {
-    if (energy[ahead] >= floor) continue;
+/** The bands of the voice the hit lit up, which are the ones that carry its ring. */
+function attackBands(
+  spectrogram: Spectrogram,
+  bandVoice: Int8Array,
+  voiceIndex: number,
+  frame: number,
+): number[] {
+  const fluxRow = new Float32Array(spectrogram.bandCount);
 
-    return (ahead - frame) / frameRate;
+  computeFluxRow(spectrogram, frame, fluxRow);
+
+  const threshold = strongestFluxIn(fluxRow, bandVoice, voiceIndex) * ATTACK_BAND_SHARE;
+  const bands: number[] = [];
+
+  for (let band = 0; band < spectrogram.bandCount; band++) {
+    if (bandVoice[band] !== voiceIndex) continue;
+    if (fluxRow[band] < threshold) continue;
+
+    bands.push(band);
   }
 
-  return (limit - frame) / frameRate;
+  return bands;
+}
+
+function strongestFluxIn(fluxRow: Float32Array, bandVoice: Int8Array, voiceIndex: number): number {
+  let strongest = 0;
+
+  for (let band = 0; band < fluxRow.length; band++) {
+    if (bandVoice[band] !== voiceIndex) continue;
+
+    strongest = Math.max(strongest, fluxRow[band]);
+  }
+
+  return strongest;
+}
+
+/** How much a hit raised one band, and for how many frames the band kept it. */
+interface BandRing {
+  rise: number;
+  frames: number;
+}
+
+function measureSustain(spectrogram: Spectrogram, bands: number[], frame: number): number {
+  const rings = bands.map((band) => bandRing(spectrogram, band, frame));
+
+  return ringingFrames(rings) / spectrogram.frameRate;
+}
+
+/** The longest ring among bands that together carry RINGING_SHARE of the hit's rise. */
+function ringingFrames(rings: BandRing[]): number {
+  const total = rings.reduce((sum, ring) => sum + ring.rise, 0);
+  const longestFirst = [...rings].sort((first, second) => second.frames - first.frames);
+  let carried = 0;
+
+  for (const ring of longestFirst) {
+    carried += ring.rise;
+
+    if (carried >= total * RINGING_SHARE) return ring.frames;
+  }
+
+  return 0;
+}
+
+/**
+ * How long the band keeps what the hit added to it, measured against the level
+ * it had just before, up to the moment it decays or is struck again.
+ */
+function bandRing(spectrogram: Spectrogram, band: number, frame: number): BandRing {
+  const before = bandValueAt(spectrogram, frame - FLUX_LAG_FRAMES, band);
+  const rise = attackPeak(spectrogram, band, frame) - before;
+
+  if (rise <= 0) {
+    return { rise: 0, frames: 0 };
+  }
+
+  const limit = Math.min(
+    spectrogram.frameCount - 1,
+    frame + Math.round(MAX_SUSTAIN_SEC * spectrogram.frameRate),
+  );
+
+  for (let ahead = frame + 1; ahead <= limit; ahead++) {
+    if (stillRinging(spectrogram, band, frame, ahead, before + rise * SUSTAIN_DECAY_FRACTION, rise)) continue;
+
+    return { rise, frames: ahead - frame };
+  }
+
+  return { rise, frames: limit - frame };
+}
+
+function stillRinging(
+  spectrogram: Spectrogram,
+  band: number,
+  frame: number,
+  ahead: number,
+  floor: number,
+  rise: number,
+): boolean {
+  const level = bandValueAt(spectrogram, ahead, band);
+
+  if (level < floor) {
+    return false;
+  }
+
+  if (ahead <= frame + ATTACK_PEAK_FRAMES) {
+    return true;
+  }
+
+  return level - bandValueAt(spectrogram, ahead - FLUX_LAG_FRAMES, band) < rise * REATTACK_FRACTION;
+}
+
+function attackPeak(spectrogram: Spectrogram, band: number, frame: number): number {
+  const last = Math.min(spectrogram.frameCount - 1, frame + ATTACK_PEAK_FRAMES);
+  let peak = 0;
+
+  for (let ahead = frame; ahead <= last; ahead++) {
+    peak = Math.max(peak, bandValueAt(spectrogram, ahead, band));
+  }
+
+  return peak;
+}
+
+function bandValueAt(spectrogram: Spectrogram, frame: number, band: number): number {
+  return bandValue(spectrogram, Math.max(0, frame), band);
 }

@@ -15,9 +15,10 @@ const DifficultySpec EASY_SPEC = {
     .allowDrags = false,
     .minDragNotes = 99,
     .dragShare = 0.0,
-    .handSpeedPerSecond = 0.55,
     .chordStrength = 2,
     .chordShare = 0.0,
+    .changesPageSpeed = false,
+    .glidesBridges = false,
 };
 
 const DifficultySpec NORMAL_SPEC = {
@@ -29,11 +30,12 @@ const DifficultySpec NORMAL_SPEC = {
     .allowHolds = true,
     .holdShare = 0.1,
     .allowDrags = true,
-    .minDragNotes = 5,
-    .dragShare = 0.12,
-    .handSpeedPerSecond = 0.85,
+    .minDragNotes = 4,
+    .dragShare = 0.15,
     .chordStrength = 1.5,
     .chordShare = 0.06,
+    .changesPageSpeed = false,
+    .glidesBridges = false,
 };
 
 const DifficultySpec HARD_SPEC = {
@@ -41,15 +43,16 @@ const DifficultySpec HARD_SPEC = {
     .allowedSubdivisions = {1, 2, 3},
     .targetNotesPerSecond = 3.5,
     .minNoteIntervalSec = 0.14,
-    .maxNotesPerTick = 3,
+    .maxNotesPerTick = 2,
     .allowHolds = true,
     .holdShare = 0.08,
     .allowDrags = true,
-    .minDragNotes = 3,
-    .dragShare = 0.18,
-    .handSpeedPerSecond = 1.25,
+    .minDragNotes = 4,
+    .dragShare = 0.25,
     .chordStrength = 1.3,
     .chordShare = 0.1,
+    .changesPageSpeed = false,
+    .glidesBridges = true,
 };
 
 const DifficultySpec EXPERT_SPEC = {
@@ -57,15 +60,16 @@ const DifficultySpec EXPERT_SPEC = {
     .allowedSubdivisions = {1, 2, 3, 4},
     .targetNotesPerSecond = 5,
     .minNoteIntervalSec = 0.1,
-    .maxNotesPerTick = 3,
+    .maxNotesPerTick = 2,
     .allowHolds = true,
     .holdShare = 0.06,
     .allowDrags = true,
-    .minDragNotes = 3,
-    .dragShare = 0.22,
-    .handSpeedPerSecond = 1.7,
+    .minDragNotes = 4,
+    .dragShare = 0.32,
     .chordStrength = 1.15,
     .chordShare = 0.14,
+    .changesPageSpeed = false,
+    .glidesBridges = true,
 };
 
 const DifficultySpec CHAOS_SPEC = {
@@ -77,11 +81,12 @@ const DifficultySpec CHAOS_SPEC = {
     .allowHolds = true,
     .holdShare = 0.05,
     .allowDrags = true,
-    .minDragNotes = 3,
-    .dragShare = 0.28,
-    .handSpeedPerSecond = 2.2,
+    .minDragNotes = 4,
+    .dragShare = 0.4,
     .chordStrength = 1,
     .chordShare = 0.18,
+    .changesPageSpeed = true,
+    .glidesBridges = true,
 };
 
 }  // namespace

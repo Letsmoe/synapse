@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "chart/mathHelpers.hpp"
@@ -10,23 +12,32 @@ namespace synapse {
 
 namespace {
 
-// A page spans a bar. Fast songs turn the page every half bar instead, so the
-// scan line keeps pace with the music rather than crawling through a bar.
-constexpr int BAR_PAGE_BEATS = 4;
-constexpr int HALF_BAR_PAGE_BEATS = 2;
 constexpr double HALF_BAR_PAGES_ABOVE_BPM = 150;
-
-// The lead-in counts as page -1, which like every odd page runs upwards.
-int pageOfSlot(int slot, const PageTurns& turns) {
-    if (slot < turns.firstPageSlot) {
-        return -1;
-    }
-
-    return static_cast<int>(std::floor(static_cast<double>(slot - turns.firstPageSlot) / turns.slotsPerPage));
-}
 
 bool runsDownward(int page) {
     return detail::positiveModulo(page, 2) == 0;
+}
+
+const PageStretch& stretchAt(int slot, const PageTurns& turns) {
+    const PageStretch* found = &turns.stretches.front();
+
+    for (const PageStretch& stretch : turns.stretches) {
+        if (stretch.fromSlot <= slot) found = &stretch;
+    }
+
+    return *found;
+}
+
+void addStretch(std::vector<PageStretch>& stretches, int fromSlot, int slotsPerPage) {
+    const PageStretch& last = stretches.back();
+
+    if (fromSlot <= last.fromSlot || slotsPerPage == last.slotsPerPage) {
+        return;
+    }
+
+    const int firstPage = last.firstPage + (fromSlot - last.fromSlot) / last.slotsPerPage;
+
+    stretches.push_back(PageStretch{.fromSlot = fromSlot, .firstPage = firstPage, .slotsPerPage = slotsPerPage});
 }
 
 // The extremes a span reaches are the fold points it passes, and a fold is
@@ -52,6 +63,50 @@ std::vector<double> foldEdgesBetween(int fromSlot, int toSlot, const PageTurns& 
 
 }  // namespace
 
+int barLineFrom(int beat, const BeatGrid& grid) {
+    const int bars = static_cast<int>(std::ceil(static_cast<double>(beat - grid.downbeatPhase) / BAR_PAGE_BEATS));
+
+    return grid.downbeatPhase + bars * BAR_PAGE_BEATS;
+}
+
+int pageOfSlot(int slot, const PageTurns& turns) {
+    if (slot < turns.firstPageSlot) {
+        return -1;
+    }
+
+    const PageStretch& stretch = stretchAt(slot, turns);
+
+    return stretch.firstPage + (slot - stretch.fromSlot) / stretch.slotsPerPage;
+}
+
+int slotsPerPageAt(int slot, const PageTurns& turns) {
+    return stretchAt(slot, turns).slotsPerPage;
+}
+
+int scanDirectionOf(int page) {
+    if (runsDownward(page)) {
+        return -1;
+    }
+
+    return 1;
+}
+
+std::vector<std::vector<int>> slotsByPage(const std::vector<int>& slots, const PageTurns& turns) {
+    std::vector<std::vector<int>> groups;
+    std::optional<int> lastPage;
+
+    for (const int slot : slots) {
+        const int page = pageOfSlot(slot, turns);
+
+        if (lastPage != page) groups.emplace_back();
+
+        groups.back().push_back(slot);
+        lastPage = page;
+    }
+
+    return groups;
+}
+
 int beatsPerPageFor(double bpm) {
     if (bpm > HALF_BAR_PAGES_ABOVE_BPM) {
         return HALF_BAR_PAGE_BEATS;
@@ -61,12 +116,24 @@ int beatsPerPageFor(double bpm) {
 }
 
 PageTurns pageTurnsOf(const BeatGrid& grid) {
-    const int beatsPerPage = beatsPerPageFor(grid.bpm);
+    return pageTurnsWith(grid, {PageSpeed{.fromBeat = 0, .beatsPerPage = beatsPerPageFor(grid.bpm)}});
+}
+
+PageTurns pageTurnsWith(const BeatGrid& grid, const std::vector<PageSpeed>& speeds) {
+    const int firstBeatsPerPage = speeds.front().beatsPerPage;
+    const int firstPageSlot = (grid.downbeatPhase % firstBeatsPerPage) * SLOTS_PER_BEAT;
+    std::vector<PageStretch> stretches = {
+        PageStretch{.fromSlot = firstPageSlot, .firstPage = 0, .slotsPerPage = firstBeatsPerPage * SLOTS_PER_BEAT},
+    };
+
+    for (std::size_t index = 1; index < speeds.size(); index++) {
+        addStretch(stretches, barLineFrom(speeds[index].fromBeat, grid) * SLOTS_PER_BEAT, speeds[index].beatsPerPage * SLOTS_PER_BEAT);
+    }
 
     return PageTurns{
         .leadInSlot = -static_cast<double>(offsetTicksOf(grid)) / TICKS_PER_SLOT,
-        .firstPageSlot = (grid.downbeatPhase % beatsPerPage) * SLOTS_PER_BEAT,
-        .slotsPerPage = beatsPerPage * SLOTS_PER_BEAT,
+        .firstPageSlot = firstPageSlot,
+        .stretches = std::move(stretches),
     };
 }
 
@@ -83,10 +150,12 @@ double scanYAt(int slot, const PageTurns& turns) {
         return 1 - (slot - turns.leadInSlot) / (turns.firstPageSlot - turns.leadInSlot);
     }
 
-    const int page = pageOfSlot(slot, turns);
-    const double phase = static_cast<double>(slot - turns.firstPageSlot - page * turns.slotsPerPage) / turns.slotsPerPage;
+    const PageStretch& stretch = stretchAt(slot, turns);
+    const int pageInStretch = (slot - stretch.fromSlot) / stretch.slotsPerPage;
+    const double phase =
+        static_cast<double>(slot - stretch.fromSlot - pageInStretch * stretch.slotsPerPage) / stretch.slotsPerPage;
 
-    if (runsDownward(page)) {
+    if (runsDownward(stretch.firstPage + pageInStretch)) {
         return phase;
     }
 

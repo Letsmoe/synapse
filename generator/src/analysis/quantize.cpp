@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <utility>
@@ -17,21 +18,47 @@ constexpr int BEATS_PER_BAR = 4;
 // it. Anything looser turns reverb tails and ghost notes into notes.
 constexpr double ABSOLUTE_TOLERANCE_SEC = 0.045;
 constexpr double RELATIVE_TOLERANCE = 0.3;
+// A coarser grid wins unless a finer one fits better by more than this.
+// Sixteenths and triplets sit only 39 ms apart at 128 BPM, inside each other's
+// tolerance, so taking the first grid that fits writes a run of sixteenths as
+// triplets.
+constexpr double COARSER_PREFERENCE_SEC = 0.01;
 
 double roundTo(double beatPosition, int subdivision) {
     return dsp::roundHalfUp(beatPosition * subdivision) / subdivision;
 }
 
-// Prefers the coarsest grid the onset fits, so a note that could be read as a
-// quarter is not written as a sixteenth that happens to line up. Returns 0
-// when no subdivision fits.
-int coarsestFittingSubdivision(double beatPosition, double beatPeriodSec) {
-    for (const int subdivision : SUBDIVISIONS) {
-        const double spacingSec = beatPeriodSec / subdivision;
-        const double errorBeats = std::abs(beatPosition - roundTo(beatPosition, subdivision));
-        const double tolerance = std::min(ABSOLUTE_TOLERANCE_SEC, spacingSec * RELATIVE_TOLERANCE);
+double errorSecFor(double beatPosition, int subdivision, double beatPeriodSec) {
+    return std::abs(beatPosition - roundTo(beatPosition, subdivision)) * beatPeriodSec;
+}
 
-        if (errorBeats * beatPeriodSec <= tolerance) {
+double toleranceFor(int subdivision, double beatPeriodSec) {
+    return std::min(ABSOLUTE_TOLERANCE_SEC, (beatPeriodSec / subdivision) * RELATIVE_TOLERANCE);
+}
+
+bool fits(double beatPosition, int subdivision, double beatPeriodSec) {
+    return errorSecFor(beatPosition, subdivision, beatPeriodSec) <= toleranceFor(subdivision, beatPeriodSec);
+}
+
+// Prefers the coarsest grid the onset fits about as well as the best one, so a
+// note that could be read as a quarter is not written as a sixteenth that
+// happens to line up, and a sixteenth is not written as the nearest triplet.
+// Returns 0 when no subdivision fits.
+int coarsestFittingSubdivision(double beatPosition, double beatPeriodSec) {
+    double bestErrorSec = std::numeric_limits<double>::infinity();
+
+    for (const int subdivision : SUBDIVISIONS) {
+        if (fits(beatPosition, subdivision, beatPeriodSec)) {
+            bestErrorSec = std::min(bestErrorSec, errorSecFor(beatPosition, subdivision, beatPeriodSec));
+        }
+    }
+
+    for (const int subdivision : SUBDIVISIONS) {
+        if (!fits(beatPosition, subdivision, beatPeriodSec)) {
+            continue;
+        }
+
+        if (errorSecFor(beatPosition, subdivision, beatPeriodSec) <= bestErrorSec + COARSER_PREFERENCE_SEC) {
             return subdivision;
         }
     }

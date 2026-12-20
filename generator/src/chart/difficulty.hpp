@@ -25,16 +25,18 @@ struct DifficultySpec {
     // Ceiling on the share of a section's notes that may be holds.
     double holdShare;
     bool allowDrags;
-    // Shortest run of evenly spaced notes that becomes a drag instead of taps.
+    // Fewest notes of a steady stream that one sweep takes; shorter runs stay taps.
     int minDragNotes;
-    // Ceiling on the share of a section's slots that drags may swallow.
+    // Ceiling on the share of a section's note budget that drag nodes may take.
     double dragShare;
-    // Budget for how far a hand may travel across the playfield per second.
-    double handSpeedPerSecond;
     // Combined strength a grid position needs before it widens into a chord.
     double chordStrength;
     // Ceiling on the share of a section's slots that may play as chords.
     double chordShare;
+    // Whether pages may turn faster in loud sections and slower in quiet ones.
+    bool changesPageSpeed;
+    // Whether a bridge glides: long, slow drags across whole pages rather than taps.
+    bool glidesBridges;
 };
 
 const DifficultySpec& specForDifficulty(Difficulty difficulty);

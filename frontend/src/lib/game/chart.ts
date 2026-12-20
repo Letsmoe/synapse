@@ -36,6 +36,21 @@ export function tickToSeconds(tick: number, bpm: number, timeBase: number): numb
   return tick / (timeBase * (bpm / 60));
 }
 
+/** Whether the scan line turns around at least once between the two times. */
+export function crossesPageTurn(
+  fromSeconds: number,
+  toSeconds: number,
+  pageList: PageEntry[],
+  bpm: number,
+  timeBase: number,
+): boolean {
+  return pageList.some((page) => {
+    const turnSeconds = tickToSeconds(page.end_tick, bpm, timeBase);
+
+    return turnSeconds > fromSeconds && turnSeconds < toSeconds;
+  });
+}
+
 /** Returns normalised scan line Y in [0,1] where 0=top, 1=bottom */
 export function getScanLineY(
   timeSeconds: number,

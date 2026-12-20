@@ -10,6 +10,11 @@ const BEATS_PER_BAR = 4;
 // it. Anything looser turns reverb tails and ghost notes into notes.
 const ABSOLUTE_TOLERANCE_SEC = 0.045;
 const RELATIVE_TOLERANCE = 0.3;
+// A coarser grid wins unless a finer one fits better by more than this.
+// Sixteenths and triplets sit only 39 ms apart at 128 BPM, inside each other's
+// tolerance, so taking the first grid that fits writes a run of sixteenths as
+// triplets.
+const COARSER_PREFERENCE_SEC = 0.01;
 
 /** An onset locked to the beat grid, with the metrical context a chart needs. */
 export interface GridOnset {
@@ -55,19 +60,32 @@ function snapOnset(onset: Onset, grid: BeatGrid): GridOnset | null {
 }
 
 /**
- * Prefers the coarsest grid the onset fits, so a note that could be read as a
- * quarter is not written as a sixteenth that happens to line up.
+ * Prefers the coarsest grid the onset fits about as well as the best one, so a
+ * note that could be read as a quarter is not written as a sixteenth that
+ * happens to line up, and a sixteenth is not written as the nearest triplet.
  */
 function coarsestFittingSubdivision(beatPosition: number, beatPeriodSec: number): number {
-  for (const subdivision of SUBDIVISIONS) {
-    const spacingSec = beatPeriodSec / subdivision;
-    const errorBeats = Math.abs(beatPosition - roundTo(beatPosition, subdivision));
-    const tolerance = Math.min(ABSOLUTE_TOLERANCE_SEC, spacingSec * RELATIVE_TOLERANCE);
+  const fitting = SUBDIVISIONS.filter((subdivision) => {
+    return errorSecFor(beatPosition, subdivision, beatPeriodSec) <= toleranceFor(subdivision, beatPeriodSec);
+  });
 
-    if (errorBeats * beatPeriodSec <= tolerance) return subdivision;
+  if (fitting.length === 0) {
+    return 0;
   }
 
-  return 0;
+  const bestErrorSec = Math.min(...fitting.map((subdivision) => errorSecFor(beatPosition, subdivision, beatPeriodSec)));
+
+  return fitting.find((subdivision) => {
+    return errorSecFor(beatPosition, subdivision, beatPeriodSec) <= bestErrorSec + COARSER_PREFERENCE_SEC;
+  })!;
+}
+
+function errorSecFor(beatPosition: number, subdivision: number, beatPeriodSec: number): number {
+  return Math.abs(beatPosition - roundTo(beatPosition, subdivision)) * beatPeriodSec;
+}
+
+function toleranceFor(subdivision: number, beatPeriodSec: number): number {
+  return Math.min(ABSOLUTE_TOLERANCE_SEC, (beatPeriodSec / subdivision) * RELATIVE_TOLERANCE);
 }
 
 function roundTo(beatPosition: number, subdivision: number): number {

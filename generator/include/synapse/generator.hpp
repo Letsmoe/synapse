@@ -47,11 +47,24 @@ struct GridOnset {
     double metricWeight;
 };
 
+// A sustained layer entering the mix: a pad, a riser or a noise bed that
+// fades in rather than strikes. It has no attack for onset detection to find,
+// but it is what a long build-up hold follows.
+struct Swell {
+    int startBeat;
+    // The first beat the layer has died back down by.
+    int endBeat;
+    Voice voice;
+};
+
 struct AudioAnalysis {
     double durationSec;
     std::optional<BeatGrid> grid;
     std::vector<GridOnset> onsetsOnGrid;
     std::vector<Section> sections;
+    std::vector<Swell> swells;
+    // How much is going on at each beat, 0..1 relative to the rest of the track.
+    std::vector<double> loudness;
 };
 
 AudioAnalysis analyzeAudio(const std::vector<float>& mono, double sampleRate);

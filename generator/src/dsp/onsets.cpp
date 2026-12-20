@@ -36,15 +36,31 @@ constexpr double LOCAL_MAX_RADIUS_SEC = 0.03;
 constexpr double MIN_ONSET_GAP_SEC = 0.045;
 
 constexpr double NORMALIZATION_PERCENTILE = 0.98;
-constexpr double SUSTAIN_DECAY_FRACTION = 0.4;
 constexpr double MAX_SUSTAIN_SEC = 4;
+// Sustain is followed in the bands the hit itself lit up, those carrying at
+// least this share of its strongest band's flux. The whole register stays
+// loud through any dense mix, so its total says nothing about one note.
+constexpr double ATTACK_BAND_SHARE = 0.25;
+// Each band is timed on its own, and the hit rings for as long as bands
+// carrying this share of its rise do. A drum landing on the same frame
+// splatters across every band and dies at once; it must not cut short the
+// chord it lands with.
+constexpr double RINGING_SHARE = 0.15;
+// The attack can keep rising for a few frames after the flux peaks.
+constexpr int ATTACK_PEAK_FRAMES = 3;
+// A note rings while what it added above the level before it stays above
+// this share of its peak.
+constexpr double SUSTAIN_DECAY_FRACTION = 0.5;
+// The same bands jumping by this share of the note's own rise again mean the
+// note was struck again: a repeated note is not a held one. Other instruments
+// hitting in other bands of the register leave the ring alone.
+constexpr double REATTACK_FRACTION = 0.5;
 
 using PerVoice = std::array<std::vector<float>, VOICE_COUNT>;
 
 struct VoiceCurves {
     PerVoice flux;
     PerVoice centroid;
-    PerVoice energy;
     int frameCount;
     double frameRate;
 };
@@ -64,7 +80,6 @@ VoiceCurves allocateCurves(int frameCount, double frameRate) {
     for (int voice = 0; voice < VOICE_COUNT; voice++) {
         curves.flux[voice].assign(frameCount, 0.0f);
         curves.centroid[voice].assign(frameCount, 0.0f);
-        curves.energy[voice].assign(frameCount, 0.0f);
     }
 
     return curves;
@@ -168,7 +183,6 @@ void accumulateFrame(
 
         dsp::addInto(curves.flux[voice][frame], fluxRow[band]);
         dsp::addInto(curves.centroid[voice][frame], static_cast<double>(fluxRow[band]) * bandPitch[band]);
-        dsp::addInto(curves.energy[voice][frame], bandValue(spectrogram, frame, band));
     }
 }
 
@@ -306,23 +320,145 @@ std::vector<int> pickPeaks(const std::vector<float>& curve, double frameRate) {
     return peaks;
 }
 
-// How long the voice keeps ringing after the hit, which decides hold length.
-double measureSustain(const std::vector<float>& energy, int frame, double frameRate) {
-    const double decayFloor = energy[frame] * SUSTAIN_DECAY_FRACTION;
-    const int limit = std::min(countOf(energy) - 1, frame + dsp::roundHalfUpToInt(MAX_SUSTAIN_SEC * frameRate));
+// ── Sustain ─────────────────────────────────────────────────────────────────
 
-    for (int ahead = frame + 1; ahead <= limit; ahead++) {
-        if (energy[ahead] >= decayFloor) {
+double strongestFluxIn(const std::vector<float>& fluxRow, const std::vector<int>& bandVoice, int voiceIndex) {
+    double strongest = 0;
+
+    for (int band = 0; band < countOf(fluxRow); band++) {
+        if (bandVoice[band] != voiceIndex) {
             continue;
         }
 
-        return (ahead - frame) / frameRate;
+        strongest = std::max(strongest, static_cast<double>(fluxRow[band]));
     }
 
-    return (limit - frame) / frameRate;
+    return strongest;
 }
 
-std::vector<Onset> collectVoiceOnsets(const VoiceCurves& curves, int voiceIndex) {
+// The bands of the voice the hit lit up, which are the ones that carry its ring.
+std::vector<int> attackBands(
+    const Spectrogram& spectrogram,
+    const std::vector<int>& bandVoice,
+    int voiceIndex,
+    int frame) {
+    std::vector<float> fluxRow(spectrogram.bandCount);
+
+    computeFluxRow(spectrogram, frame, fluxRow);
+
+    const double threshold = strongestFluxIn(fluxRow, bandVoice, voiceIndex) * ATTACK_BAND_SHARE;
+    std::vector<int> bands;
+
+    for (int band = 0; band < spectrogram.bandCount; band++) {
+        if (bandVoice[band] != voiceIndex || fluxRow[band] < threshold) {
+            continue;
+        }
+
+        bands.push_back(band);
+    }
+
+    return bands;
+}
+
+// How much a hit raised one band, and for how many frames the band kept it.
+struct BandRing {
+    double rise;
+    int frames;
+};
+
+double bandValueAt(const Spectrogram& spectrogram, int frame, int band) {
+    return bandValue(spectrogram, std::max(0, frame), band);
+}
+
+double attackPeak(const Spectrogram& spectrogram, int band, int frame) {
+    const int last = std::min(spectrogram.frameCount - 1, frame + ATTACK_PEAK_FRAMES);
+    double peak = 0;
+
+    for (int ahead = frame; ahead <= last; ahead++) {
+        peak = std::max(peak, bandValueAt(spectrogram, ahead, band));
+    }
+
+    return peak;
+}
+
+bool stillRinging(const Spectrogram& spectrogram, int band, int frame, int ahead, double floor, double rise) {
+    const double level = bandValueAt(spectrogram, ahead, band);
+
+    if (level < floor) {
+        return false;
+    }
+
+    if (ahead <= frame + ATTACK_PEAK_FRAMES) {
+        return true;
+    }
+
+    return level - bandValueAt(spectrogram, ahead - FLUX_LAG_FRAMES, band) < rise * REATTACK_FRACTION;
+}
+
+// How long the band keeps what the hit added to it, measured against the level
+// it had just before, up to the moment it decays or is struck again.
+BandRing bandRing(const Spectrogram& spectrogram, int band, int frame) {
+    const double before = bandValueAt(spectrogram, frame - FLUX_LAG_FRAMES, band);
+    const double rise = attackPeak(spectrogram, band, frame) - before;
+
+    if (rise <= 0) {
+        return BandRing{0, 0};
+    }
+
+    const double floor = before + rise * SUSTAIN_DECAY_FRACTION;
+    const int limit = std::min(
+        spectrogram.frameCount - 1,
+        frame + dsp::roundHalfUpToInt(MAX_SUSTAIN_SEC * spectrogram.frameRate));
+
+    for (int ahead = frame + 1; ahead <= limit; ahead++) {
+        if (!stillRinging(spectrogram, band, frame, ahead, floor, rise)) {
+            return BandRing{rise, ahead - frame};
+        }
+    }
+
+    return BandRing{rise, limit - frame};
+}
+
+// The longest ring among bands that together carry RINGING_SHARE of the hit's rise.
+int ringingFrames(std::vector<BandRing> rings) {
+    double total = 0;
+
+    for (const BandRing& ring : rings) {
+        total += ring.rise;
+    }
+
+    std::stable_sort(rings.begin(), rings.end(), [](const BandRing& first, const BandRing& second) {
+        return first.frames > second.frames;
+    });
+
+    double carried = 0;
+
+    for (const BandRing& ring : rings) {
+        carried += ring.rise;
+
+        if (carried >= total * RINGING_SHARE) {
+            return ring.frames;
+        }
+    }
+
+    return 0;
+}
+
+double measureSustain(const Spectrogram& spectrogram, const std::vector<int>& bands, int frame) {
+    std::vector<BandRing> rings;
+
+    for (const int band : bands) {
+        rings.push_back(bandRing(spectrogram, band, frame));
+    }
+
+    return ringingFrames(rings) / spectrogram.frameRate;
+}
+
+std::vector<Onset> collectVoiceOnsets(
+    const Spectrogram& spectrogram,
+    const std::vector<int>& bandVoice,
+    const VoiceCurves& curves,
+    int voiceIndex) {
     const std::vector<float>& flux = curves.flux[voiceIndex];
     std::vector<Onset> onsets;
 
@@ -332,7 +468,7 @@ std::vector<Onset> collectVoiceOnsets(const VoiceCurves& curves, int voiceIndex)
             static_cast<Voice>(voiceIndex),
             flux[frame],
             curves.centroid[voiceIndex][frame],
-            measureSustain(curves.energy[voiceIndex], frame, curves.frameRate),
+            measureSustain(spectrogram, attackBands(spectrogram, bandVoice, voiceIndex, frame), frame),
         });
     }
 
@@ -343,10 +479,11 @@ std::vector<Onset> collectVoiceOnsets(const VoiceCurves& curves, int voiceIndex)
 
 OnsetDetection detectOnsets(const Spectrogram& spectrogram) {
     const VoiceCurves curves = computeVoiceCurves(spectrogram);
+    const std::vector<int> bandVoice = mapBandsToVoices(spectrogram);
     OnsetDetection detection;
 
     for (int voiceIndex = 0; voiceIndex < VOICE_COUNT; voiceIndex++) {
-        const std::vector<Onset> voiceOnsets = collectVoiceOnsets(curves, voiceIndex);
+        const std::vector<Onset> voiceOnsets = collectVoiceOnsets(spectrogram, bandVoice, curves, voiceIndex);
 
         detection.onsets.insert(detection.onsets.end(), voiceOnsets.begin(), voiceOnsets.end());
     }

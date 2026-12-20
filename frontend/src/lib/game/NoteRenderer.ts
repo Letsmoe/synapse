@@ -124,6 +124,8 @@ export class NoteRenderer {
 
   private readonly noteHalf: number;
   private readonly chainHalf: number;
+  private playTop = 0;
+  private playHeight = 0;
 
   constructor(
     app: Application,
@@ -149,6 +151,11 @@ export class NoteRenderer {
     stage.addChild(this.noteLayer);
     stage.addChild(this.effectLayer);
     stage.addChild(this.popupLayer);
+  }
+
+  setPlayArea(top: number, height: number) {
+    this.playTop = top;
+    this.playHeight = height;
   }
 
   update(notes: RuntimeNote[], elapsed: number, deltaMs: number) {
@@ -348,12 +355,25 @@ export class NoteRenderer {
     const alpha = this.holdAlpha(note, elapsed);
     if (alpha <= 0) return;
 
-    const top = Math.min(note.pixelY, note.endPixelY);
-    const bottom = Math.max(note.pixelY, note.endPixelY);
+    const tail = this.holdTailSpan(note);
+    const top = Math.min(tail.from, tail.to);
+    const bottom = Math.max(tail.from, tail.to);
     if (bottom - top < 2) return;
 
     this.drawHoldChannel(note.pixelX, top, bottom, alpha);
-    this.drawHoldFill(note, alpha);
+    this.drawHoldFill(note, tail, alpha);
+  }
+
+  /**
+   * A hold the scan line turns around on is swept over the full play height on
+   * every page it is held across, so its tail runs from top to bottom.
+   */
+  private holdTailSpan(note: RuntimeNote): { from: number; to: number } {
+    if (note.spansPages) {
+      return { from: this.playTop, to: this.playTop + this.playHeight };
+    }
+
+    return { from: note.pixelY, to: note.endPixelY };
   }
 
   /**
@@ -391,14 +411,14 @@ export class NoteRenderer {
     this.connectorGfx.stroke({ width: rule, color: PALETTE.ink, alpha });
   }
 
-  /** Charge front sweeping from the note head toward the tail end. */
-  private drawHoldFill(note: RuntimeNote, alpha: number) {
+  /** Charge front sweeping along the tail from its start toward its end. */
+  private drawHoldFill(note: RuntimeNote, tail: { from: number; to: number }, alpha: number) {
     if (note.holdProgress <= 0) return;
 
-    const span = note.endPixelY - note.pixelY;
-    const head = note.pixelY + span * note.holdProgress;
-    const top = Math.min(note.pixelY, head);
-    const height = Math.abs(head - note.pixelY);
+    const span = tail.to - tail.from;
+    const head = tail.from + span * note.holdProgress;
+    const top = Math.min(tail.from, head);
+    const height = Math.abs(head - tail.from);
     if (height < 1) return;
 
     const half = HOLD_TRACK_WIDTH / 2 - ruleWidth(this.noteHalf) * 0.7;

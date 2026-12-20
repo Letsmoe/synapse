@@ -16,6 +16,7 @@ function makeHoldNote(): RuntimeNote {
     pixelX: 100,
     pixelY: 200,
     endPixelY: 600,
+    spansPages: false,
     timeSeconds: HOLD_START,
     endTimeSeconds: HOLD_END,
     hit: false,
