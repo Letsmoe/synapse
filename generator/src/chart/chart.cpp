@@ -14,18 +14,21 @@ namespace {
 
 using detail::roundHalfUpToInt;
 
-constexpr int TICKS_PER_SLOT = TIME_BASE / SLOTS_PER_BEAT;
 constexpr double FALLBACK_BPM = 120;
 constexpr int SCAN_DIRECTION_TOP_TO_BOTTOM = -1;
 constexpr int SCAN_DIRECTION_BOTTOM_TO_TOP = 1;
+
+}  // namespace
 
 double secondsPerTick(double bpm) {
     return 60 / (bpm * TIME_BASE);
 }
 
 int offsetTicksOf(const BeatGrid& grid) {
-    return roundHalfUpToInt(grid.firstBeatSec / secondsPerTick(grid.bpm));
+    return detail::roundHalfUpToInt(grid.firstBeatSec / secondsPerTick(grid.bpm));
 }
+
+namespace {
 
 // ── Pages ───────────────────────────────────────────────────────────────────
 
@@ -38,6 +41,8 @@ void appendRegularPages(std::vector<PageEntry>& pages, int fromTick, int totalTi
         direction *= -1;
     }
 }
+
+}  // namespace
 
 // The lead-in page runs bottom to top so the scan line reaches the top exactly
 // on the first beat, where the first regular top to bottom page takes over.
@@ -55,6 +60,8 @@ std::vector<PageEntry> buildPageList(const BeatGrid& grid, double durationSec) {
 
     return pages;
 }
+
+namespace {
 
 BeatGrid fallbackGrid(double durationSec) {
     const double beatPeriodSec = 60 / FALLBACK_BPM;

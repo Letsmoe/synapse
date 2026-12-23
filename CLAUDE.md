@@ -1,3 +1,18 @@
+Never commit yourself.
+
+## Displays
+
+You are on a different monitor than the user. Your shell's `WAYLAND_DISPLAY`
+and `DISPLAY` point to a hidden offscreen display (`wayland-offscreen`, `:99`),
+so the user cannot see windows you open there.
+
+- Open anything the user should see or use on their display:
+  `WAYLAND_DISPLAY=wayland-1 DISPLAY=:2 setsid -f <command>`. If that fails, look
+  up the current values with `systemctl --user show-environment`.
+- Keep windows that only you need on the offscreen display.
+- Windows cannot be moved between the two displays. Close the application and
+  start it again on the other one.
+
 ## Code Style
 
 Prioritize readability and maintainability over cleverness.

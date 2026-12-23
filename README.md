@@ -1,112 +1,97 @@
-# Synapse: Rhythm Protocol
+<p align="center">
+  <img src="app/shared/src/commonMain/composeResources/drawable/logo.png" alt="Synapse: Rhythm Protocol" width="640">
+</p>
 
-A scanline rhythm game in the style of Cytus. You supply the music; the game
-generates the level.
+<p align="center">
+  <b>Any song. Any device. A level built for it in seconds.</b>
+</p>
 
-Notes do not fall. They sit at a fixed position on a 2D plane while a
-horizontal scanline sweeps down and up the screen, and you tap each note as the
-line crosses it. A note's vertical position is not stored in the chart — the
-scanline position *is* the time axis.
+<p align="center">
+  <img src="docs/gameplay.png" alt="Synapse gameplay: the scanline crossing a note for a Perfect" width="800">
+</p>
 
-The game ships with no music. Everything playable comes from a file the player
-uploads.
+---
 
-## How it works
+Every rhythm game has the same problem: you can only play what someone else
+charted. Your favourite track isn't on the list, and it won't be unless you do
+it yourself.
 
-```
-audio file
-  → WebAudio decodeAudioData        (main thread, → mono Float32)
-  → analyzeAudio                    (worker, once per track)
-      → log-frequency spectrogram
-      → SuperFlux onsets, split into low / mid / high registers
-      → tempo + beat grid (comb-filtered tempogram, DP beat tracking)
-      → onsets quantized onto the grid
-      → sections and their repeats (self-similarity)
-  → buildChart                      (worker, once per difficulty)
-      → ranked onset selection per section
-      → note kinds: taps, chords, holds, drags
-      → x from register and pitch, under a hand-travel budget
-  → Chart JSON
-  → PixiJS renderer + judgment      (frontend/src/lib/game/)
-```
+**Synapse throws the list away.** Pick a song you love, and a few seconds later
+you're playing it. Every beat, every drop, every chorus becomes something you
+hit with your fingers. No more waiting for a community charter.
 
-Chart generation runs entirely client-side. There is no server.
+A rhythm game inspired by Cytus II. Start on **Easy** and let a song teach you
+its rhythm. When you know it by heart, take it to **Chaos**.
 
-## Layout
+## Why you'll keep playing
+
+| | |
+| --- | --- |
+| **Your library is the song list** | Whatever you listen to, you can play. Every track becomes a level. |
+| **Levels that feel like the song** | The heavy hits land where you feel them, quiet parts breathe, and the drop hits like a drop. |
+| **A chorus you can learn** | When the chorus comes back, it plays the way you remember it. |
+| **Charted like a human would** | Synapse learned from levels made by real players, so it puts notes where your hands expect them. |
+
+## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `frontend/src/lib/chart/dsp/` | Spectrogram, onset detection, tempo tracking, section detection. |
-| `frontend/src/lib/chart/generator/` | Quantization, difficulty, note selection, layout, chart assembly. |
-| `frontend/src/lib/game/` | Engine, scanline, renderer, judgment, input, audio clock. |
+| `app/` | Compose Multiplatform game: `shared/` (engine, UI, audio) and `androidApp/` (Oboe audio, JNI bridge). |
+| `generator/` | Native C++ chart generator, its C API and CTest suite. |
+| `training/` | Chart model: data preparation, training, evaluation, ONNX export. |
+| `viewer/` | Svelte web viewer: import a song, chart it on this PC and inspect the result. |
+| `scraper/` | osu! beatmap scraper feeding the model. |
+| `art/` | Blender scripts that render the menu scenes. |
 | `patterns.json` | Charting vocabulary. Reference for pattern design, not read at runtime. |
-| `frontend/src/lib/components/` | Menu and in-game UI. |
-| `frontend/android/` | Capacitor native Android shell. |
 | `playground/` | Native audio-analysis experiments (aubio). Reference only. |
-| `audios/` | Local test audio. Untracked — nothing here ships. |
+| `audios/` | Local test audio. Untracked; nothing here ships. |
 
-## Setup
+## Getting started
 
-### Frontend
+Everything runs through [go-task](https://taskfile.dev). Run `go-task` with no
+arguments to list every task.
 
-Requires [Bun](https://bun.sh/).
+### Android app
 
-```sh
-cd frontend
-bun install
-bun run dev --host      # open the printed Network URL on a tablet or phone
-```
-
-Useful checks:
+Requires the Android SDK and **JDK 21**. Newer JDKs fail with
+`Unsupported class file major version`, because Gradle 8.14 does not support
+them.
 
 ```sh
-bun run check           # svelte-check + tsc
-bun run build           # production build into frontend/dist
+go-task model:export        # export the trained chart model to ONNX
+go-task model:app           # copy it into the app's assets
+go-task app:android:run     # build, install and launch on a connected device
 ```
 
-### Generator tests
+### Chart model
 
-The generator is plain TypeScript, so its rules are checked without a browser.
-From the repo root:
+```sh
+go-task scrape:osu -- --sets 500   # download beatmap sets into data/osu
+go-task model:prepare              # cache audio features, index the charts
+go-task model:train                # each run lands in data/model/runs/<timestamp>
+go-task model:generate -- song.mp3 --difficulty expert
+go-task model:export               # ONNX for the phone
+```
+
+### Chart viewer
+
+```sh
+go-task viewer    # http://127.0.0.1:8770
+```
+
+Import a song in the browser and the latest trained model charts it at every
+difficulty. The viewer plays the chart next to the model's own placement and
+shows timing, model confidence, rhythm per bar and pattern shapes. Imported
+songs are kept in `data/viewer/`.
+
+### Tests
 
 ```sh
 go-task test
 ```
 
-This runs `bun test` and the C++ generator's CTest suite. The TS tests synthesize drum tracks with known hit times and assert that the
-recovered tempo, the onset placement and each difficulty's own limits hold.
-
-### Android (Capacitor)
-
-Requires the Android SDK and **JDK 21** — newer JDKs fail with
-`Unsupported class file major version`, because Gradle 8.14 does not support
-them.
-
-```sh
-cd frontend
-bun run android:apk     # build + sync + assembleDebug
-bun run android:run     # build + sync + install on a connected device
-bun run android:bundle  # same, but self-contained (no dev server)
-bun run android:open    # open in Android Studio
-```
-
-The APK lands in `frontend/android/app/build/outputs/apk/debug/`.
-
-The shell loads `http://<your-lan-ip>:5173` by default, so the installed app
-picks up edits from a running dev server without a reinstall — start the server
-alongside it:
-
-```sh
-bun run dev
-```
-
-Two environment variables override the default:
-
-- `CAP_SERVER_URL=http://host:port` — pin a specific host instead of the
-  auto-detected LAN address.
-- `CAP_BUNDLE=1` — serve the bundled `dist/` build. **Required for anything you
-  intend to ship**: the default enables cleartext HTTP and depends on a dev
-  server that is not on the user's network.
+Runs every suite: the scraper's and viewer's checks, the C++ generator's CTest suite, the
+Kotlin app's unit tests and the chart model's Python tests.
 
 ## Chart format
 
@@ -117,7 +102,8 @@ seconds = 60 * tick / (bpm * time_base)
 ```
 
 `x` is normalised across the playfield, `0` to `1`. `scan_line_direction` is
-`-1` for a top-to-bottom sweep and `1` for bottom-to-top.
+`-1` for a top-to-bottom sweep and `1` for bottom-to-top. A note's vertical
+position is not stored: the scanline position *is* the time axis.
 
 ```json
 {
@@ -150,32 +136,18 @@ This is *not* the Cytoid chart format. Cytoid numbers its types differently,
 flattens chains into head/child notes linked by `next_id`, and carries a
 `tempo_list` instead of a single `bpm`. Charts are not interchangeable.
 
-## Known gaps
+## On the roadmap
 
-**Generator** — note *kinds* are chosen from a single onset's own properties.
-A real charter also uses rhythmic context: the same sound should keep the same
-shape across a section, and a pattern should resolve rather than stop. Sibling
-note pairs are also not flagged for the renderer.
-
-**Renderer** — sibling notes (two notes on the same tick) should be joined by a
-connector line, as in Cytus. The generator computes the pairs but does not flag
-them and the renderer does not draw them.
-
-**Note approach** — `APPROACH_S` is a fixed 2-second window, which is
-falling-note-game logic. In Cytus the approach animation is tied to scanline
-distance, so a fixed window reads wrong when page speed varies.
-
-**Scoring** — currently unbounded (1000/700/300/0). Cytus normalises to
-1,000,000 and has a Great tier between Perfect and Good.
-
-**Input** — single-touch only. `InputHandler` tracks `touches[0]`, so chords
-and simultaneous holds cannot be played.
-
-**Assets** — `frontend/public` carries ~12MB of unoptimised PNGs, and
-`favicon.svg` is a 0.7MB base64-wrapped raster. Both should be compressed.
+- **Rhythmic context in charting.** The same sound should keep the same shape
+  across a section, and a pattern should resolve rather than stop.
+- **Sibling connectors.** Two notes on the same tick, joined by a line.
+- **Scanline-tied approach.** Note approach timed to scanline distance instead
+  of a fixed window, so it reads right when page speed varies.
+- **Normalised scoring.** A 1,000,000-point scale with a Great tier between
+  Perfect and Good.
 
 ## References
 
 - [Cytoid charting patterns](https://sites.google.com/site/cytoidcommunity/charting/extra-information-on-charting/patterns)
 - [Cytus combo and scoring](https://cytus.fandom.com/wiki/Combo)
-- [Phira](https://github.com/TeamFlos/phira) — open-source scanline rhythm game
+- [Phira](https://github.com/TeamFlos/phira), an open-source scanline rhythm game

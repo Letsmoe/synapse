@@ -5,10 +5,22 @@
 /playground/audio_analysis
 /playground/bpmdetect
 
-# Local audio test fixtures. The game ships no music — users supply their own.
+# Local audio test fixtures. The bundled songs live in music/.
 /audios/
-/frontend/public/*.mp3
-/frontend/public/*.wav
+
+# Scraped reference charts and audio
+/data/
+/scraper/node_modules/
+
+# Web viewer build output and dependencies
+/viewer/node_modules/
+/viewer/dist/
+/.task/
+
+# Chart model environment and the native library built for it
+/training/.venv/
+/training/.native/
+__pycache__/
 
 # Native generator build output
 /generator/build/
@@ -18,6 +30,10 @@
 /app/shared/build/
 /app/androidApp/build/
 /app/androidApp/.cxx/
+# Chart model graphs copied from data/model/onnx by `go-task model:app`
+/app/androidApp/src/main/assets/model/
+# Bundled songs with their pre-generated charts, copied from music/ and data/music-charts by `go-task music:app`
+/app/androidApp/src/main/assets/music/
 /app/.gradle/
 /app/.kotlin/
 /app/local.properties

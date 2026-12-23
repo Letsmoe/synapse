@@ -1,8 +1,6 @@
 #pragma once
 
 // Public contract of the chart generator: mono samples in, chart out.
-// Mirrors frontend/src/lib/chart (TypeScript), which is the reference
-// implementation until the port is verified.
 
 #include <optional>
 #include <string>
@@ -95,5 +93,23 @@ struct Chart {
 Chart buildChart(const AudioAnalysis& analysis, Difficulty difficulty);
 
 std::optional<Difficulty> difficultyFromName(const std::string& name);
+
+// ── Chart from model notes ─────────────────────────────────────────────────
+
+// A note placed by the learned chart model, timed in seconds. A chain's pathX
+// holds its x at evenly spaced moments from the head to its end; other notes
+// leave it empty. x is 0..1 across the playfield.
+struct ModelNote {
+    double timeSec;
+    NoteType type;
+    double x;
+    double durationSec;
+    std::vector<double> pathX;
+};
+
+// Lays model notes out as a playable chart: the beat grid (and so the pages)
+// is fitted to the notes themselves, notes close to the grid snap onto it, and
+// notes that would overlap on screen are nudged sideways or, failing that, dropped.
+Chart buildChartFromNotes(const std::vector<ModelNote>& notes, double durationSec);
 
 }  // namespace synapse

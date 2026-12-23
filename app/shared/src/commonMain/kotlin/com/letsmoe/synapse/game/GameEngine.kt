@@ -13,14 +13,10 @@ import kotlin.math.max
  * normalised playfield coordinates (x: 0 = left edge, 1 = right edge;
  * y: 0 = top, 1 = bottom), and reads
  * [state], [visibleNotes] and [appliedShakeMagnitude] to draw a frame.
- *
- * [chainTouchRadius] is how close, in normalised x, a held finger must be to
- * claim a chain node as the scan line reaches it.
  */
 class GameEngine(
     private val chart: Chart,
     private val listener: GameEventListener,
-    private val chainTouchRadius: Double = DEFAULT_CHAIN_TOUCH_RADIUS,
 ) {
     val state = GameState()
 
@@ -45,6 +41,19 @@ class GameEngine(
     /** Screen shake amplitude for this frame, in the host's logical pixels. */
     var appliedShakeMagnitude = 0.0
         private set
+
+    /**
+     * Playfield width over height. Pointer coordinates are normalised per axis,
+     * so this scales y back to width units and a flick needs the same finger
+     * travel in every direction.
+     */
+    var playfieldAspectRatio = 1.0
+
+    /**
+     * How close to a note a press must land to hit it, and a held finger must
+     * be to claim a chain node as the scan line reaches it.
+     */
+    var touchReach = DEFAULT_TOUCH_REACH
 
     val scanDirection: Int
         get() = scanner.direction
@@ -102,18 +111,19 @@ class GameEngine(
         visibleNotes = notes.filter { note -> isVisible(note, songTimeSeconds) }
 
         judgeChainNodesUnderPointers(songTimeSeconds)
+        playNotesUnderRestingFingers(songTimeSeconds)
         expireStaleFlicks(songTimeSeconds)
         judgment.checkMisses(notes, songTimeSeconds)
         updateShake(frameSeconds)
     }
 
     fun pressPointer(pointerId: Long, x: Double, y: Double) {
-        pointers.press(pointerId, x)
+        pointers.press(pointerId, x, y)
         handlePress(x, y, pointerId)
     }
 
     fun movePointer(pointerId: Long, x: Double, y: Double) {
-        pointers.move(pointerId, x)
+        pointers.move(pointerId, x, y)
         completeFlickIfSwiped(pointerId, x, y)
     }
 
@@ -132,7 +142,7 @@ class GameEngine(
     }
 
     private fun handlePress(touchX: Double, touchY: Double, pointerId: Long) {
-        val note = findBestNoteForPress(touchX)
+        val note = findBestNoteForPress(touchX, touchY)
         if (note == null) {
             return
         }
@@ -162,7 +172,7 @@ class GameEngine(
         if (flick == null) {
             return
         }
-        if (hypot(x - flick.startX, y - flick.startY) < FLICK_DISTANCE) {
+        if (hypot(x - flick.startX, (y - flick.startY) / playfieldAspectRatio) < FLICK_DISTANCE) {
             return
         }
         pendingFlicksByPointer.remove(pointerId)
@@ -210,12 +220,12 @@ class GameEngine(
         return max(chart.length, lastJudgmentSeconds) + FINISH_GRACE_SECONDS
     }
 
-    private fun findBestNoteForPress(touchX: Double): RuntimeNote? {
+    private fun findBestNoteForPress(touchX: Double, touchY: Double): RuntimeNote? {
         var bestScore = Double.NEGATIVE_INFINITY
         var bestNote: RuntimeNote? = null
 
         for (note in notes) {
-            val score = pressScore(note, touchX)
+            val score = pressScore(note, touchX, touchY)
             if (score != null && score > bestScore) {
                 bestScore = score
                 bestNote = note
@@ -227,8 +237,8 @@ class GameEngine(
         return bestNote
     }
 
-    /** Combines time and x proximity; null when the note cannot be pressed right now. */
-    private fun pressScore(note: RuntimeNote, touchX: Double): Double? {
+    /** Combines time and distance to the note; null when the note cannot be pressed right now or from there. */
+    private fun pressScore(note: RuntimeNote, touchX: Double, touchY: Double): Double? {
         val target = pressTargetOf(note)
         if (target == null) {
             return null
@@ -237,16 +247,16 @@ class GameEngine(
         if (timeDifference > JudgmentWindows.BAD_SECONDS) {
             return null
         }
-        val distanceX = abs(touchX - target.x)
-        if (distanceX > PRESS_X_REACH) {
+        val distance = touchReach.distanceFraction(touchX - target.x, touchY - target.positionY)
+        if (distance > 1) {
             return null
         }
-        val coordinateScore = 1 - distanceX / PRESS_X_REACH
+        val coordinateScore = 1 - distance
         val timeScore = 1 - timeDifference / JudgmentWindows.BAD_SECONDS
         return timeScore * PRESS_TIME_WEIGHT + coordinateScore * PRESS_COORDINATE_WEIGHT
     }
 
-    private class PressTarget(val timeSeconds: Double, val x: Double)
+    private class PressTarget(val timeSeconds: Double, val x: Double, val positionY: Double)
 
     private class PendingFlick(val noteId: Int, val pressSeconds: Double, val startX: Double, val startY: Double)
 
@@ -259,12 +269,12 @@ class GameEngine(
             if (node == null) {
                 return null
             }
-            return PressTarget(node.timeSeconds, node.x)
+            return PressTarget(node.timeSeconds, node.x, node.positionY)
         }
         if (note.type == NoteType.Hold && note.holdActive) {
             return null
         }
-        return PressTarget(note.timeSeconds, note.x)
+        return PressTarget(note.timeSeconds, note.x, note.positionY)
     }
 
     private fun updateActiveHolds() {
@@ -300,11 +310,60 @@ class GameEngine(
         if (abs(elapsedSeconds - node.timeSeconds) > JudgmentWindows.GOOD_SECONDS) {
             return
         }
-        if (!pointers.hasPointerNearX(node.x, chainTouchRadius)) {
+        if (!pointers.hasPointerNear(node.x, node.positionY, touchReach)) {
             return
         }
         judgment.judgeChainNode(note, elapsedSeconds)
         listener.onStateChange()
+    }
+
+    /**
+     * A finger left on the screen plays the notes that reach it, as in Cytus: when the scan line
+     * arrives at a note under it, a tap is hit, a hold grabbed and a flick armed for a swipe.
+     */
+    private fun playNotesUnderRestingFingers(elapsedSeconds: Double) {
+        if (pointers.activePointerCount == 0) {
+            return
+        }
+        for (note in notes) {
+            playNoteUnderRestingFinger(note, elapsedSeconds)
+        }
+    }
+
+    private fun playNoteUnderRestingFinger(note: RuntimeNote, elapsedSeconds: Double) {
+        if (!hasJustArrivedUnplayed(note, elapsedSeconds)) {
+            return
+        }
+        val pointer = pointers.closestPointerNear(note.x, note.positionY, touchReach, busyPointerIdsFor(note.type))
+        if (pointer == null) {
+            return
+        }
+        when (note.type) {
+            NoteType.Hold -> startHold(note, pointer.id, elapsedSeconds)
+            NoteType.Flick -> startFlick(note, pointer.id, pointer.x, pointer.y)
+            else -> judgment.judgeNote(note, elapsedSeconds)
+        }
+        listener.onStateChange()
+    }
+
+    /** The scan line reached the note at most a Good window ago, and no finger has played it. Chains have their own rule. */
+    private fun hasJustArrivedUnplayed(note: RuntimeNote, elapsedSeconds: Double): Boolean {
+        if (note.type == NoteType.Chain || note.isResolved || note.flickPending || note.holdActive) {
+            return false
+        }
+        val sinceArrival = elapsedSeconds - note.timeSeconds
+        return sinceArrival >= 0 && sinceArrival <= JudgmentWindows.GOOD_SECONDS
+    }
+
+    /** Fingers that cannot take another note of [type]: one hold and one pending flick per finger. */
+    private fun busyPointerIdsFor(type: NoteType): Set<Long> {
+        if (type == NoteType.Hold) {
+            return heldNoteIdsByPointer.keys
+        }
+        if (type == NoteType.Flick) {
+            return pendingFlicksByPointer.keys
+        }
+        return emptySet()
     }
 
     private fun handleRelease(pointerId: Long) {
@@ -378,31 +437,28 @@ class GameEngine(
         pendingShakeMagnitude -= pendingShakeMagnitude * SHAKE_DECAY_PER_SECOND * frameSeconds
     }
 
+    /** Only a miss jolts the screen, so the shake reads as a warning rather than noise. */
     private fun shakeFor(result: JudgmentResult): Double {
-        return when (result) {
-            JudgmentResult.Perfect -> 7.0
-            JudgmentResult.Good -> 4.0
-            JudgmentResult.Bad -> 2.0
-            JudgmentResult.Miss -> 0.0
+        if (result == JudgmentResult.Miss) {
+            return MISS_SHAKE_MAGNITUDE
         }
+        return 0.0
     }
 
     companion object {
         /** Notes enter [visibleNotes] this long before the scan line reaches them. */
         const val APPROACH_SECONDS = 2.0
 
-        /** 150 logical pixels on the 1920 wide reference playfield. */
-        const val DEFAULT_CHAIN_TOUCH_RADIUS = 150.0 / 1920.0
-
         private const val APPROACH_MARGIN_SECONDS = 0.4
         private const val LINGER_SECONDS = 0.15
         private const val FINISH_GRACE_SECONDS = 0.5
-        /** Note half-width (~0.075) plus finger slop, in normalised x. */
-        private const val PRESS_X_REACH = 0.1
+        /** Until the host sets the reach from its layout: about a 16:9 playfield's note reach. */
+        private val DEFAULT_TOUCH_REACH = TouchReach(x = 0.1, y = 0.15)
         private const val FLICK_DISTANCE = 0.04
         private const val FLICK_WINDOW_SECONDS = 0.3
         private const val PRESS_TIME_WEIGHT = 0.55
         private const val PRESS_COORDINATE_WEIGHT = 0.45
+        private const val MISS_SHAKE_MAGNITUDE = 8.0
         private const val SHAKE_CUTOFF = 0.01
         private const val SHAKE_DECAY_PER_SECOND = 14.0
     }

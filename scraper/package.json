@@ -1,0 +1,17 @@
+{
+  "name": "synapse-scraper",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "synapse-scrape": "./cli.ts"
+  },
+  "dependencies": {
+    "cli-progress": "^3.12.0",
+    "commander": "^15.1.0",
+    "rosu-pp-js": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/cli-progress": "^3.11.6"
+  }
+}

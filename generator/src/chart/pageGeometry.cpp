@@ -10,10 +10,6 @@ namespace synapse {
 
 namespace {
 
-int pageOfSlot(int slot) {
-    return static_cast<int>(std::floor(static_cast<double>(slot) / SLOTS_PER_PAGE));
-}
-
 bool runsDownward(int page) {
     return detail::positiveModulo(page, 2) == 0;
 }
@@ -40,6 +36,10 @@ std::vector<double> foldEdgesBetween(int fromSlot, int toSlot) {
 }
 
 }  // namespace
+
+int pageOfSlot(int slot) {
+    return static_cast<int>(std::floor(static_cast<double>(slot) / SLOTS_PER_PAGE));
+}
 
 double scanYAt(int slot) {
     const int page = pageOfSlot(slot);

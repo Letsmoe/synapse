@@ -55,4 +55,5 @@ android {
 dependencies {
     implementation(project(":shared"))
     implementation(libs.androidxActivityCompose)
+    implementation(libs.oboe)
 }

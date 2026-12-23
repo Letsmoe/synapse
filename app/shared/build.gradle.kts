@@ -41,10 +41,16 @@ fun registerIosTarget(iosTarget: KotlinNativeTarget, iosSdkName: String) {
 }
 
 kotlin {
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
+
     android {
         namespace = "com.letsmoe.synapse.shared"
         compileSdk = libs.versions.androidCompileSdk.get().toInt()
         minSdk = libs.versions.androidMinSdk.get().toInt()
+
+        androidResources.enable = true
 
         withHostTestBuilder {}
     }
@@ -57,10 +63,23 @@ kotlin {
             implementation(libs.composeRuntime)
             implementation(libs.composeUi)
             implementation(libs.composeFoundation)
+            implementation(libs.composeResources)
+            implementation(libs.navigationEventCompose)
+            implementation(libs.lifecycleRuntimeCompose)
             implementation(libs.kotlinxCoroutinesCore)
+            implementation(libs.kotlinxSerializationJson)
+        }
+        androidMain.dependencies {
+            implementation(libs.onnxruntimeAndroid)
         }
         commonTest.dependencies {
             implementation(libs.kotlinTest)
+            implementation(libs.kotlinxCoroutinesTest)
         }
     }
+}
+
+compose.resources {
+    packageOfResClass = "com.letsmoe.synapse.resources"
+    publicResClass = false
 }

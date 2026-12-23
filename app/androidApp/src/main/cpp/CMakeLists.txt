@@ -6,5 +6,11 @@ add_subdirectory(
     ${CMAKE_CURRENT_LIST_DIR}/../../../../../generator
     ${CMAKE_CURRENT_BINARY_DIR}/generator)
 
-add_library(synapse_native SHARED synapse_jni.cpp)
-target_link_libraries(synapse_native PRIVATE synapse_generator log)
+find_package(oboe REQUIRED CONFIG)
+
+add_library(synapse_native SHARED
+    synapse_jni.cpp
+    audio_jni.cpp
+    oboe_player.cpp
+    track_renderer.cpp)
+target_link_libraries(synapse_native PRIVATE synapse_generator oboe::oboe log)

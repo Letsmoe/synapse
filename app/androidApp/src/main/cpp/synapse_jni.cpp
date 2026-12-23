@@ -42,6 +42,41 @@ const SynapseChart* chartFrom(jlong chartPointer) {
     return reinterpret_cast<const SynapseChart*>(chartPointer);
 }
 
+std::vector<jdouble> copyDoubles(JNIEnv* env, jdoubleArray array) {
+    std::vector<jdouble> values(static_cast<size_t>(env->GetArrayLength(array)));
+    env->GetDoubleArrayRegion(array, 0, static_cast<jsize>(values.size()), values.data());
+    return values;
+}
+
+std::vector<jint> copyInts(JNIEnv* env, jintArray array) {
+    std::vector<jint> values(static_cast<size_t>(env->GetArrayLength(array)));
+    env->GetIntArrayRegion(array, 0, static_cast<jsize>(values.size()), values.data());
+    return values;
+}
+
+// Chains' path x values are packed in note order; pathCounts says how many belong to each note.
+std::vector<SynapseModelNote> modelNotes(
+    const std::vector<jdouble>& times,
+    const std::vector<jint>& types,
+    const std::vector<jdouble>& xs,
+    const std::vector<jdouble>& durations,
+    const std::vector<jint>& pathCounts,
+    const std::vector<jdouble>& pathXs) {
+    std::vector<SynapseModelNote> notes(times.size());
+    size_t pathOffset = 0;
+
+    for (size_t index = 0; index < notes.size(); index++) {
+        const double* path = nullptr;
+        if (pathCounts[index] > 0) {
+            path = pathXs.data() + pathOffset;
+        }
+        notes[index] = SynapseModelNote{times[index], types[index], xs[index], durations[index], path, pathCounts[index]};
+        pathOffset += static_cast<size_t>(pathCounts[index]);
+    }
+
+    return notes;
+}
+
 }  // namespace
 
 extern "C" {
@@ -74,6 +109,30 @@ JNIEXPORT jlong JNICALL Java_com_letsmoe_synapse_chart_NativeChartBridge_nativeB
         reinterpret_cast<const SynapseAnalysis*>(analysisPointer),
         static_cast<SynapseDifficulty>(difficultyOrdinal),
         &chart);
+
+    if (status != SYNAPSE_STATUS_OK) {
+        throwIllegalState(env, status);
+        return 0;
+    }
+
+    return reinterpret_cast<jlong>(chart);
+}
+
+JNIEXPORT jlong JNICALL Java_com_letsmoe_synapse_chart_NativeChartBridge_nativeBuildChartFromNotes(
+    JNIEnv* env, jobject, jdoubleArray timesSec, jintArray types, jdoubleArray xs, jdoubleArray durationsSec,
+    jintArray pathCounts, jdoubleArray pathXs, jdouble songDurationSec) {
+    const std::vector<jdouble> timeValues = copyDoubles(env, timesSec);
+    const std::vector<jint> typeValues = copyInts(env, types);
+    const std::vector<jdouble> xValues = copyDoubles(env, xs);
+    const std::vector<jdouble> durationValues = copyDoubles(env, durationsSec);
+    const std::vector<jint> pathCountValues = copyInts(env, pathCounts);
+    const std::vector<jdouble> pathXValues = copyDoubles(env, pathXs);
+    const std::vector<SynapseModelNote> notes =
+        modelNotes(timeValues, typeValues, xValues, durationValues, pathCountValues, pathXValues);
+
+    SynapseChart* chart = nullptr;
+    const SynapseStatus status =
+        synapse_build_chart_from_notes(notes.data(), notes.size(), songDurationSec, &chart);
 
     if (status != SYNAPSE_STATUS_OK) {
         throwIllegalState(env, status);

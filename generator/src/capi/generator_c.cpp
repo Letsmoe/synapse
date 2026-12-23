@@ -1,6 +1,9 @@
 #include "synapse/generator_c.h"
 
+#include <algorithm>
+#include <cmath>
 #include <exception>
+#include <iterator>
 #include <new>
 #include <vector>
 
@@ -125,6 +128,36 @@ ChartStorage* createChartStorage(const synapse::Chart& chart) {
     return storage;
 }
 
+bool isValidNoteType(int32_t type) {
+    return type >= SYNAPSE_NOTE_TAP && type <= SYNAPSE_NOTE_CHAIN;
+}
+
+bool isValidModelNote(const SynapseModelNote& note) {
+    if (!isValidNoteType(note.type) || !std::isfinite(note.time_sec) || note.path_count < 0) {
+        return false;
+    }
+
+    return note.path_count == 0 || note.path_x != nullptr;
+}
+
+bool areValidModelNotes(const SynapseModelNote* notes, size_t noteCount) {
+    if (noteCount > 0 && notes == nullptr) {
+        return false;
+    }
+
+    return std::all_of(notes, notes + noteCount, isValidModelNote);
+}
+
+synapse::ModelNote toCppModelNote(const SynapseModelNote& note) {
+    return synapse::ModelNote{
+        .timeSec = note.time_sec,
+        .type = static_cast<synapse::NoteType>(note.type),
+        .x = note.x,
+        .durationSec = std::max(0.0, note.duration_sec),
+        .pathX = std::vector<double>(note.path_x, note.path_x + note.path_count),
+    };
+}
+
 SynapseStatus statusForCurrentException() {
     try {
         throw;
@@ -174,6 +207,26 @@ SynapseStatus synapse_build_chart(
     try {
         const synapse::Chart chart = synapse::buildChart(analysis->analysis, toCppDifficulty(difficulty));
         *out_chart = createChartStorage(chart);
+        return SYNAPSE_STATUS_OK;
+    } catch (...) {
+        return statusForCurrentException();
+    }
+}
+
+SynapseStatus synapse_build_chart_from_notes(
+    const SynapseModelNote* notes,
+    size_t note_count,
+    double duration_sec,
+    SynapseChart** out_chart) {
+    if (out_chart == nullptr || !(duration_sec > 0) || !areValidModelNotes(notes, note_count)) {
+        return SYNAPSE_STATUS_INVALID_ARGUMENT;
+    }
+
+    try {
+        std::vector<synapse::ModelNote> modelNotes;
+        modelNotes.reserve(note_count);
+        std::transform(notes, notes + note_count, std::back_inserter(modelNotes), toCppModelNote);
+        *out_chart = createChartStorage(synapse::buildChartFromNotes(modelNotes, duration_sec));
         return SYNAPSE_STATUS_OK;
     } catch (...) {
         return statusForCurrentException();

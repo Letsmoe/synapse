@@ -22,13 +22,7 @@ private class AndroidChartGenerator : ChartGenerator {
 
     override fun buildChart(handle: AnalysisHandle, difficulty: Difficulty): Chart {
         val analysisPointer = (handle as NativeAnalysisHandle).requirePointer()
-        val chartPointer = NativeChartBridge.nativeBuildChart(analysisPointer, difficulty.ordinal)
-
-        try {
-            return assembleChart(readArrays(chartPointer))
-        } finally {
-            NativeChartBridge.nativeFreeChart(chartPointer)
-        }
+        return takeNativeChart(NativeChartBridge.nativeBuildChart(analysisPointer, difficulty.ordinal))
     }
 
     override fun release(handle: AnalysisHandle) {
@@ -39,17 +33,26 @@ private class AndroidChartGenerator : ChartGenerator {
 
         NativeChartBridge.nativeFreeAnalysis(pointer)
     }
+}
 
-    private fun readArrays(chartPointer: Long): NativeChartArrays {
-        return NativeChartArrays(
-            header = NativeChartBridge.nativeChartHeader(chartPointer),
-            noteInts = NativeChartBridge.nativeChartNoteInts(chartPointer),
-            noteXs = NativeChartBridge.nativeChartNoteXs(chartPointer),
-            nodeInts = NativeChartBridge.nativeChartNodeInts(chartPointer),
-            nodeXs = NativeChartBridge.nativeChartNodeXs(chartPointer),
-            pageInts = NativeChartBridge.nativeChartPageInts(chartPointer),
-        )
+/** Reads the native chart at [chartPointer] and frees it. */
+internal fun takeNativeChart(chartPointer: Long): Chart {
+    try {
+        return assembleChart(readArrays(chartPointer))
+    } finally {
+        NativeChartBridge.nativeFreeChart(chartPointer)
     }
+}
+
+private fun readArrays(chartPointer: Long): NativeChartArrays {
+    return NativeChartArrays(
+        header = NativeChartBridge.nativeChartHeader(chartPointer),
+        noteInts = NativeChartBridge.nativeChartNoteInts(chartPointer),
+        noteXs = NativeChartBridge.nativeChartNoteXs(chartPointer),
+        nodeInts = NativeChartBridge.nativeChartNodeInts(chartPointer),
+        nodeXs = NativeChartBridge.nativeChartNodeXs(chartPointer),
+        pageInts = NativeChartBridge.nativeChartPageInts(chartPointer),
+    )
 }
 
 actual fun createChartGenerator(): ChartGenerator = AndroidChartGenerator()

@@ -13,7 +13,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveMode()
-        setContent { App() }
+        val platform = AndroidAppPlatform(applicationContext)
+        setContent { App(platform) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

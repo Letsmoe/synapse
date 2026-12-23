@@ -21,4 +21,8 @@ if(SYNAPSE_GENERATOR_BUILD_TESTS)
     add_executable(capiSmoke tests/capiSmoke.cpp)
     target_link_libraries(capiSmoke PRIVATE synapse_generator)
     add_test(NAME capiSmoke COMMAND capiSmoke)
+
+    add_executable(fromNotesSmoke tests/fromNotesSmoke.cpp)
+    target_link_libraries(fromNotesSmoke PRIVATE synapse_generator)
+    add_test(NAME fromNotesSmoke COMMAND fromNotesSmoke)
 endif()

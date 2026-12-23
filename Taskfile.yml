@@ -6,13 +6,14 @@ version: "3"
 # Run `task` with no arguments to list everything.
 
 vars:
-  FRONTEND: frontend
   PACKAGE_ID: com.letsmoe.synapse
   ACTIVITY: com.letsmoe.synapse/.MainActivity
-  APK: frontend/android/app/build/outputs/apk/debug/app-debug.apk
-  DEMO_TRACK: Metrik - We Are The Energy.mp3
   APP: app
   APP_APK: app/androidApp/build/outputs/apk/debug/androidApp-debug.apk
+  APP_MODEL_ASSETS: app/androidApp/src/main/assets/model
+  APP_MUSIC_ASSETS: app/androidApp/src/main/assets/music
+  MUSIC_CHARTS: data/music-charts
+  REFERENCE_SONGS: data/reference-songs
 
 env:
   # Gradle 8.14 cannot read JDK 26+ bytecode. Override if yours lives elsewhere.
@@ -25,41 +26,17 @@ tasks:
       - task --list
     silent: true
 
-  # ── Setup ────────────────────────────────────────────────────────────────
-
-  install:
-    desc: Install frontend dependencies
-    dir: "{{.FRONTEND}}"
-    sources:
-      - package.json
-      - bun.lock
-    generates:
-      - node_modules/.package-lock.json
-    cmds:
-      - bun install
-
-  demo:
-    desc: Bundle a local track as the in-app demo song (dev only, not committed)
-    preconditions:
-      - sh: test -f "audios/{{.DEMO_TRACK}}"
-        msg: 'audios/{{.DEMO_TRACK}} not found. Put a track in audios/ or pass DEMO_TRACK="name.mp3"'
-    cmds:
-      - cp "audios/{{.DEMO_TRACK}}" {{.FRONTEND}}/public/demo.mp3
-      - 'echo "Bundled {{.DEMO_TRACK}} as the demo song."'
-
-  demo:clear:
-    desc: Remove the bundled demo song
-    cmds:
-      - rm -f {{.FRONTEND}}/public/demo.mp3
-
   # ── Chart generator ──────────────────────────────────────────────────────
 
   test:
-    desc: Run every test suite (TS chart checks, native generator, Kotlin app)
+    desc: Run every test suite (scraper, viewer, native generator, Kotlin app, chart model)
+    deps: [scrape:install]
     cmds:
       - bun test
+      - task: test:viewer
       - task: test:generator
       - task: test:app
+      - task: test:model
 
   test:generator:
     desc: Build the C++ chart generator and run its CTest suite
@@ -78,88 +55,207 @@ tasks:
     cmds:
       - ./gradlew :shared:testAndroidHostTest
 
-  # ── Web ──────────────────────────────────────────────────────────────────
+  # ── Training data ────────────────────────────────────────────────────────
 
-  dev:
-    desc: Run the dev server on the LAN (open the Network URL on a tablet)
-    deps: [install]
-    dir: "{{.FRONTEND}}"
+  scrape:install:
+    desc: Install the scraper's dependencies
+    dir: scraper
+    sources:
+      - package.json
+      - bun.lock
     cmds:
-      - bun run dev --host
+      - bun install
 
-  check:
-    desc: Typecheck (svelte-check + tsc)
-    deps: [install]
-    dir: "{{.FRONTEND}}"
+  scrape:osu:
+    desc: 'Download osu!standard sets chosen from the official osu! data dump into data/osu, easy charts first (flags after --, e.g. go-task scrape:osu -- --sets 500; see --help)'
+    deps: [scrape:install]
     cmds:
-      - bun run check
+      - bun scraper/cli.ts osu {{.CLI_ARGS}}
 
-  build:
-    desc: Production web build into frontend/dist
-    deps: [install]
-    dir: "{{.FRONTEND}}"
+  scrape:osu:long:
+    desc: 'Unattended osu! collection: every set in priority order until done or less than 20 GB is free. Ctrl-C stops after the sets in flight; run again to resume'
+    deps: [scrape:install]
+    cmds:
+      - bun scraper/cli.ts osu --sets all {{.CLI_ARGS}}
+
+  scrape:osu:status:
+    desc: Show what data/osu holds so far (sets, charts, star histogram, GB on disk and free)
+    deps: [scrape:install]
+    cmds:
+      - bun scraper/cli.ts status {{.CLI_ARGS}}
+
+  scrape:osu:index:
+    desc: Download the osu! data dump if needed and list its osu!standard sets and charts per star bucket
+    deps: [scrape:install]
+    cmds:
+      - bun scraper/cli.ts index {{.CLI_ARGS}}
+
+  # ── Chart model (training/) ──────────────────────────────────────────────
+  # Pass options after --, e.g. go-task model:train -- --steps 40000. Each command has --help.
+
+  test:model:
+    desc: Run the chart model's Python tests
+    dir: training
+    deps: [model:native]
+    cmds:
+      - uv run pytest -q
+
+  model:native:
+    desc: Build the C++ generator as a shared library, for model charts and previews from Python
+    sources:
+      - generator/src/**/*.cpp
+      - generator/src/**/*.hpp
+      - generator/include/**/*.h
+    generates:
+      - training/.native/libsynapse_generator.so
+    cmds:
+      - cmake -S generator -B generator/build -DCMAKE_BUILD_TYPE=Release
+      - cmake --build generator/build --parallel --target synapse_generator
+      - mkdir -p training/.native
+      - g++ -shared -o training/.native/libsynapse_generator.so -Wl,--whole-archive generator/build/libsynapse_generator.a -Wl,--no-whole-archive
+
+  model:prepare:
+    desc: Cache audio features and index the scraped charts into data/model
+    dir: training
+    cmds:
+      - uv run synapse-model prepare {{.CLI_ARGS}}
+
+  model:train:
+    desc: Train the chart model; each run gets data/model/runs/<timestamp>, data/model/runs/latest is the newest
+    dir: training
+    deps: [model:native]
+    cmds:
+      - uv run synapse-model train {{.CLI_ARGS}}
+
+  model:evaluate:
+    desc: Chart whole validation songs from the model's own notes and print onset F1 per temperature (latest run's best.pt)
+    dir: training
+    cmds:
+      - uv run synapse-model evaluate {{.CLI_ARGS}}
+
+  model:generate:
+    desc: 'Chart an audio file with the trained model (e.g. go-task model:generate -- song.mp3 --difficulty expert)'
+    dir: training
+    deps: [model:native]
+    cmds:
+      - uv run synapse-model generate {{.CLI_ARGS}}
+
+  model:notebook:
+    desc: Open the chart model notebook (prepare, train, previews, evaluation, export) in JupyterLab
+    dir: training
+    deps: [model:native]
+    cmds:
+      - uv run jupyter lab notebook.ipynb
+
+  model:export:
+    desc: Export the latest run's best checkpoint to ONNX for the phone (data/model/onnx)
+    dir: training
+    cmds:
+      - uv run synapse-model export {{.CLI_ARGS}}
+
+  model:compare-quantized:
+    desc: Compare the exported float and int8 ONNX graphs on validation songs (onset F1, decoder likelihood, speed)
+    dir: training
+    cmds:
+      - uv run synapse-model compare-quantized {{.CLI_ARGS}}
+
+  model:app:
+    desc: Copy the exported int8 graphs and manifest into the Kotlin app's assets (run after model:export)
+    preconditions:
+      - sh: test -f data/model/onnx/manifest.json -a -f data/model/onnx/encoder_int8.onnx
+        msg: "No exported model in data/model/onnx. Run `go-task model:export` first."
+    cmds:
+      - rm -rf {{.APP_MODEL_ASSETS}}
+      - mkdir -p {{.APP_MODEL_ASSETS}}
+      - cp data/model/onnx/manifest.json data/model/onnx/encoder_int8.onnx data/model/onnx/decoder_prefill_int8.onnx data/model/onnx/decoder_step_int8.onnx {{.APP_MODEL_ASSETS}}/
+
+  # ── Bundled songs (music/) ───────────────────────────────────────────────
+
+  music:charts:
+    desc: Chart every song in music/ at all five difficulties with the latest model into data/music-charts/<model version> (existing charts of that version are kept)
+    dir: training
+    deps: [model:native]
+    cmds:
+      - uv run synapse-model bundle {{.CLI_ARGS}}
+
+  music:app:
+    desc: Chart the bundled songs if the model changed, then copy audio, covers (at most 512 px), charts and credits into the Kotlin app's assets
+    deps: [music:charts]
+    preconditions:
+      - sh: command -v magick
+        msg: "ImageMagick's `magick` is needed to scale the covers down. On Arch: pacman -S imagemagick"
+    cmds:
+      - rm -rf {{.APP_MUSIC_ASSETS}}
+      - mkdir -p {{.APP_MUSIC_ASSETS}}
+      - cp music/credits.json {{.APP_MUSIC_ASSETS}}/
+      - cp -r {{.MUSIC_CHARTS}}/latest/. {{.APP_MUSIC_ASSETS}}/
+      - |
+        for song in music/*/; do
+          target="{{.APP_MUSIC_ASSETS}}/$(basename "$song")"
+          mkdir -p "$target"
+          cp "$song"*.mp3 "$target/"
+          for cover in "$song"cover.*; do
+            magick "$cover" -resize '512x512>' "$target/$(basename "$cover")"
+          done
+        done
+
+  music:reference:
+    desc: 'Add four osu! songs to the app twice, charted by their mappers and by the latest model, to compare them (copyrighted: local builds only; music:app removes them again; --set <id> picks other sets)'
+    deps: [model:native]
+    preconditions:
+      - sh: test -f {{.APP_MUSIC_ASSETS}}/credits.json
+        msg: "The bundled songs are not in the app's assets yet. Run `go-task music:app` first."
+    cmds:
+      - cd training && uv run synapse-model reference {{.CLI_ARGS}}
+      - cp -r {{.REFERENCE_SONGS}}/osu-* {{.APP_MUSIC_ASSETS}}/
+      - jq -s '[.[0][] | select(.album != "osu! comparison")] + .[1]' {{.APP_MUSIC_ASSETS}}/credits.json {{.REFERENCE_SONGS}}/credits.json > {{.APP_MUSIC_ASSETS}}/credits.merged.json
+      - mv {{.APP_MUSIC_ASSETS}}/credits.merged.json {{.APP_MUSIC_ASSETS}}/credits.json
+
+  # ── Web viewer (viewer/) ─────────────────────────────────────────────────
+
+  viewer:
+    desc: 'Import songs in the browser, chart them on this PC and inspect the result at http://127.0.0.1:8770 (flags after --, e.g. -- --port 9000)'
+    deps: [viewer:build, model:native]
+    dir: training
+    cmds:
+      - uv run synapse-model viewer {{.CLI_ARGS}}
+
+  viewer:dev:
+    desc: Serve the viewer's page with live reload; needs `go-task viewer` running for its API
+    dir: viewer
+    deps: [viewer:install]
+    cmds:
+      - bun run dev
+
+  viewer:install:
+    desc: Install the viewer's dependencies
+    dir: viewer
+    sources:
+      - package.json
+      - bun.lock
+    cmds:
+      - bun install
+
+  viewer:build:
+    desc: Build the viewer's page into viewer/dist
+    dir: viewer
+    deps: [viewer:install]
+    sources:
+      - index.html
+      - vite.config.ts
+      - package.json
+      - src/**/*
+    generates:
+      - dist/index.html
     cmds:
       - bun run build
 
-  # ── Android ──────────────────────────────────────────────────────────────
-
-  android:sync:
-    desc: Sync the native project (points at your dev server unless CAP_BUNDLE=1)
-    deps: [install]
-    dir: "{{.FRONTEND}}"
+  test:viewer:
+    desc: Type-check the viewer (its unit tests run with `bun test`)
+    dir: viewer
+    deps: [viewer:install]
     cmds:
-      # CAPACITOR_BUILD disables the service worker, which otherwise serves a
-      # stale precached bundle inside the WebView after every rebuild. The
-      # build itself is only the offline fallback when CAP_BUNDLE=1 is set.
-      - CAPACITOR_BUILD=1 bun run build
-      - bunx cap sync android
-
-  android:apk:
-    desc: Assemble the debug APK
-    deps: [android:sync]
-    dir: "{{.FRONTEND}}/android"
-    preconditions:
-      - sh: test -d "$JAVA_HOME"
-        msg: "JAVA_HOME ($JAVA_HOME) does not exist. Install JDK 21 or set JAVA_HOME."
-    cmds:
-      - ./gradlew assembleDebug
-      - 'echo "APK: {{.APK}}"'
-
-  android:install:
-    desc: Install the debug APK on the connected device
-    deps: [android:apk]
-    preconditions:
-      - sh: test -n "$(adb devices | sed '1d' | grep -w device)"
-        msg: "No device connected. Enable USB debugging and check `adb devices`."
-    cmds:
-      - adb install -r "{{.APK}}"
-
-  android:run:
-    desc: Build, install and launch on the device (run `task dev` alongside)
-    deps: [android:install]
-    cmds:
-      - adb shell am start -n {{.ACTIVITY}}
-
-  android:bundle:
-    desc: Same as android:run but self-contained — no dev server needed
-    cmds:
-      - CAP_BUNDLE=1 task android:run
-
-  android:log:
-    desc: Follow device logs (JS console, crashes, Capacitor)
-    cmds:
-      - adb logcat -c
-      - adb logcat | grep --line-buffered -iE "console|AndroidRuntime|FATAL|Capacitor"
-
-  android:fps:
-    desc: Sample rendered frame rate from the device
-    cmds:
-      - adb logcat -d | grep -oE "fps=[0-9.]+" | tail -20
-
-  android:uninstall:
-    desc: Remove the app from the connected device
-    cmds:
-      - adb uninstall {{.PACKAGE_ID}}
+      - bun run check
 
   # ── Kotlin app (app/) ────────────────────────────────────────────────────
 
@@ -169,6 +265,12 @@ tasks:
     preconditions:
       - sh: test -d "$JAVA_HOME"
         msg: "JAVA_HOME ($JAVA_HOME) does not exist. Install JDK 21 or set JAVA_HOME."
+      - sh: test -f androidApp/src/main/assets/model/manifest.json
+        msg: "The chart model is not in the app's assets. Run `go-task model:app` (after `go-task model:export`)."
+      - sh: test -f androidApp/src/main/assets/music/credits.json -a -f androidApp/src/main/assets/music/model_version
+        msg: "The bundled songs are not in the app's assets. Run `go-task music:app`."
+      - sh: test "$(cat androidApp/src/main/assets/music/model_version)" = "$(jq -r .model_version androidApp/src/main/assets/model/manifest.json)"
+        msg: "The bundled charts were made by another model than the one in the app's assets. Run `go-task model:export model:app music:app`."
     cmds:
       - ./gradlew :androidApp:assembleDebug
       - 'echo "APK: {{.APP_APK}}"'
@@ -198,13 +300,10 @@ tasks:
   clean:
     desc: Remove build output
     cmds:
-      - rm -rf {{.FRONTEND}}/dist
-      - rm -rf {{.FRONTEND}}/android/app/build
-      - rm -rf {{.FRONTEND}}/android/build
-      - rm -rf {{.APP}}/build {{.APP}}/shared/build {{.APP}}/androidApp/build {{.APP}}/androidApp/.cxx
+      - rm -rf {{.APP}}/build {{.APP}}/shared/build {{.APP}}/androidApp/build {{.APP}}/androidApp/.cxx viewer/dist
 
   clean:all:
     desc: Remove build output and installed dependencies
     deps: [clean]
     cmds:
-      - rm -rf {{.FRONTEND}}/node_modules
+      - rm -rf scraper/node_modules viewer/node_modules

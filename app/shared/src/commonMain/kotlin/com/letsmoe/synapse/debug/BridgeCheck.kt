@@ -73,7 +73,8 @@ private fun describeGeneratedChart(): String {
     }
 }
 
-private fun generateTestChart(): Chart {
+/** Blocks while the native generator analyzes the synthetic track. */
+fun generateTestChart(): Chart {
     val generator = createChartGenerator()
     val samples = SyntheticClickTrack.generate(TRACK_SECONDS, TRACK_BPM, TRACK_SAMPLE_RATE)
     val handle = generator.analyze(samples, TRACK_SAMPLE_RATE)

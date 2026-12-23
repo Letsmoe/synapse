@@ -11,8 +11,8 @@ enum class JudgmentResult(val score: Int, val throughputWeight: Double) {
 
 /** Maximum absolute timing offsets, in seconds, for each grade. */
 object JudgmentWindows {
-    const val PERFECT_SECONDS = 0.08
-    const val GOOD_SECONDS = 0.15
+    const val PERFECT_SECONDS = 0.10
+    const val GOOD_SECONDS = 0.18
     const val BAD_SECONDS = 0.25
 }
 

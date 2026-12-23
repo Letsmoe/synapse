@@ -7,6 +7,9 @@ namespace synapse {
 inline constexpr int BEATS_PER_PAGE = 4;
 inline constexpr int SLOTS_PER_PAGE = SLOTS_PER_BEAT * BEATS_PER_PAGE;
 
+// The page a slot is on; slots before the first beat are on negative pages.
+int pageOfSlot(int slot);
+
 // Where the scan line stands when it reaches a slot: 0 is the top edge of the
 // playfield, 1 the bottom. Notes are static and the beam sweeps, so this is
 // also where the note is drawn, and two notes sharing a y are drawn on top of

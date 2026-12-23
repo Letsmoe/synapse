@@ -1,34 +1,48 @@
 package com.letsmoe.synapse.game
 
-/** Tracks the normalised x position of every finger currently down. */
+/** Tracks the normalised position of every finger currently down. */
 class PointerTracker {
-    private val pointerPositionsX = mutableMapOf<Long, Double>()
+    private val pointerPositions = mutableMapOf<Long, PointerPosition>()
 
     val activePointerCount: Int
-        get() = pointerPositionsX.size
+        get() = pointerPositions.size
 
-    fun press(pointerId: Long, x: Double) {
-        pointerPositionsX[pointerId] = x
+    fun press(pointerId: Long, x: Double, y: Double) {
+        pointerPositions[pointerId] = PointerPosition(x, y)
     }
 
     /** Position only: a moving finger must not re-trigger a press. */
-    fun move(pointerId: Long, x: Double) {
-        if (!pointerPositionsX.containsKey(pointerId)) {
+    fun move(pointerId: Long, x: Double, y: Double) {
+        if (!pointerPositions.containsKey(pointerId)) {
             return
         }
-        pointerPositionsX[pointerId] = x
+        pointerPositions[pointerId] = PointerPosition(x, y)
     }
 
     /** Returns false when the pointer was not down. */
     fun release(pointerId: Long): Boolean {
-        return pointerPositionsX.remove(pointerId) != null
+        return pointerPositions.remove(pointerId) != null
     }
 
-    fun hasPointerNearX(x: Double, radius: Double): Boolean {
-        return pointerPositionsX.values.any { pointerX -> kotlin.math.abs(pointerX - x) <= radius }
+    fun hasPointerNear(x: Double, y: Double, reach: TouchReach): Boolean {
+        return pointerPositions.values.any { position -> reach.contains(position.x - x, position.y - y) }
+    }
+
+    /** The finger closest to the point within [reach], other than [excludedPointerIds]; null when there is none. */
+    fun closestPointerNear(x: Double, y: Double, reach: TouchReach, excludedPointerIds: Set<Long>): TrackedPointer? {
+        val candidates = pointerPositions.filterKeys { pointerId -> pointerId !in excludedPointerIds }
+        val closest = candidates.minByOrNull { (_, position) -> reach.distanceFraction(position.x - x, position.y - y) }
+        if (closest == null || !reach.contains(closest.value.x - x, closest.value.y - y)) {
+            return null
+        }
+        return TrackedPointer(closest.key, closest.value.x, closest.value.y)
     }
 
     fun clear() {
-        pointerPositionsX.clear()
+        pointerPositions.clear()
     }
 }
+
+class TrackedPointer(val id: Long, val x: Double, val y: Double)
+
+private class PointerPosition(val x: Double, val y: Double)

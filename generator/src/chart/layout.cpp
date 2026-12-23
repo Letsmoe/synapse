@@ -34,7 +34,8 @@ constexpr double CHORD_GAP = NOTE_HALF_WIDTH * 2;
 // A note body and its shadow stand about this tall, as a share of the
 // playfield. Two notes closer than this vertically need horizontal clearance;
 // in between, the two bodies trace an ellipse, which is what requiredGap solves.
-constexpr double NOTE_HEIGHT = 0.17;
+// Scales with NOTE_HEIGHT_SHARE in app/.../ui/game/PlayfieldLayout.kt.
+constexpr double NOTE_HEIGHT = 0.23;
 
 // Seconds a note is on screen around its own hit time. Two notes further apart
 // than this never share the screen, so they may sit at the same height.

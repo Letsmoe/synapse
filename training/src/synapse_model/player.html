@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Synapse model preview</title>
+<style>
+  :root { color-scheme: dark; --tap: #6cf; --flick: #fc6; --hold: #7e9; --chain: #c9f; --muted: #8a8f98; }
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #0e1014; color: #e6e8eb; display: flex; flex-direction: column; height: 100vh; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid #222; }
+  button { background: #1b1f27; color: inherit; border: 1px solid #333; border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button.selected { border-color: var(--tap); color: var(--tap); }
+  input[type=range] { width: 220px; }
+  .muted { color: var(--muted); }
+  .legend span { margin-right: 10px; }
+  #stage { flex: 1; display: flex; gap: 12px; padding: 12px 16px; min-height: 0; }
+  .panel { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .panel h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+  canvas { flex: 1; width: 100%; min-height: 0; background: #12151b; border-radius: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div id="tracks"></div>
+  <button id="play">▶ Play</button>
+  <span id="clock" class="muted">0.0 s</span>
+  <label>step <input id="step" type="range" min="0" max="0" value="0"> <span id="step-label">waiting for the first preview…</span></label>
+  <label><input id="follow" type="checkbox" checked> follow newest</label>
+  <span id="metrics" class="muted"></span>
+  <span class="legend muted"><span style="color:var(--tap)">● tap</span><span style="color:var(--flick)">◆ flick</span><span style="color:var(--hold)">▮ hold</span><span style="color:var(--chain)">⋯ chain</span></span>
+</header>
+<div id="stage">
+  <div class="panel"><h2 id="model-title">Model</h2><canvas id="model-canvas"></canvas></div>
+  <div class="panel" id="human-panel"><h2 id="human-title">Human chart</h2><canvas id="human-canvas"></canvas></div>
+</div>
+<audio id="audio" preload="auto"></audio>
+<script>
+// Chart maths follows app/shared/src/commonMain/kotlin/com/letsmoe/synapse/game/ChartTiming.kt: a page's scan line runs top to bottom
+// when scan_line_direction is -1 and bottom to top when it is 1, and a note is drawn where
+// the scan line stands at its time.
+const NOTE_TYPES = { 0: "tap", 1: "flick", 2: "hold", 3: "chain" };
+const PLAYFIELD_PADDING = 0.07;
+const FLASH_SECONDS = 0.15;
+const HIT_FADE_SECONDS = 0.25;
+const NEXT_PAGE_ALPHA = 0.3;
+const POLL_MILLISECONDS = 3000;
+
+const audio = document.getElementById("audio");
+const stepSlider = document.getElementById("step");
+const followNewest = document.getElementById("follow");
+const state = { tracks: [], steps: [], trackIndex: 0, stepIndex: -1, modelChart: null, humanChart: null };
+
+async function fetchJson(file) {
+  const response = await fetch(file, { cache: "no-store" });
+  return response.json();
+}
+
+async function start() {
+  state.tracks = await fetchJson("tracks.json");
+  renderTrackButtons();
+  await selectTrack(0);
+  await pollSteps();
+  setInterval(pollSteps, POLL_MILLISECONDS);
+  requestAnimationFrame(draw);
+}
+
+// ── Tracks and steps ─────────────────────────────────────────────────────────
+
+function renderTrackButtons() {
+  const buttons = state.tracks.map((track, index) => {
+    const button = document.createElement("button");
+    button.textContent = track.title;
+    button.onclick = () => selectTrack(index);
+    return button;
+  });
+  document.getElementById("tracks").replaceChildren(...buttons);
+}
+
+async function selectTrack(index) {
+  state.trackIndex = index;
+  const track = state.tracks[index];
+  document.querySelectorAll("#tracks button").forEach((button, position) => button.classList.toggle("selected", position === index));
+  audio.src = track.audio;
+  state.humanChart = null;
+  document.getElementById("human-panel").hidden = !track.reference;
+  if (track.reference) {
+    state.humanChart = prepareChart((await fetchJson(track.reference)).chart);
+    document.getElementById("human-title").textContent = `Human chart · ${describeChart(state.humanChart)}`;
+  }
+  await loadStep(state.stepIndex);
+}
+
+async function pollSteps() {
+  state.steps = await fetchJson("steps.json");
+  stepSlider.max = Math.max(0, state.steps.length - 1);
+  const newestIndex = state.steps.length - 1;
+  if (followNewest.checked && newestIndex !== state.stepIndex) {
+    stepSlider.value = newestIndex;
+    await loadStep(newestIndex);
+  }
+}
+
+async function loadStep(index) {
+  if (index < 0 || index >= state.steps.length) {
+    return;
+  }
+  state.stepIndex = index;
+  const step = state.steps[index];
+  const track = state.tracks[state.trackIndex];
+  const preview = await fetchJson(step.charts[track.id]);
+  state.modelChart = prepareChart(preview.chart);
+  document.getElementById("step-label").textContent = `${step.step} (${index + 1}/${state.steps.length})`;
+  document.getElementById("model-title").textContent =
+    `Model at step ${step.step} · ${track.star_rating.toFixed(1)}★ · ${describeChart(state.modelChart)} (${preview.generated_notes} generated)`;
+  document.getElementById("metrics").textContent = describeMetrics(step.metrics);
+}
+
+function describeChart(chart) {
+  return `${chart.bpm.toFixed(1)} BPM · ${chart.notes.length} notes`;
+}
+
+function describeMetrics(metrics) {
+  return Object.entries(metrics).map(([name, value]) => `${name.replaceAll("_", " ")} ${value.toFixed(3)}`).join(" · ");
+}
+
+// ── Chart maths ──────────────────────────────────────────────────────────────
+
+function prepareChart(chart) {
+  const secondsPerTick = 60 / (chart.bpm * chart.time_base);
+  const pages = chart.page_list.map((page) => ({
+    start: page.start_tick * secondsPerTick,
+    end: page.end_tick * secondsPerTick,
+    direction: page.scan_line_direction,
+  }));
+  const notes = chart.note_list.map((note) => prepareNote(note, secondsPerTick, pages));
+  return { bpm: chart.bpm, pages, notes };
+}
+
+function prepareNote(note, secondsPerTick, pages) {
+  const type = NOTE_TYPES[note.type];
+  const nodes = chainNodesOf(note).map((node) => placedPoint(node.tick * secondsPerTick, node.x, pages));
+  if (type === "chain") {
+    return { type, time: nodes[0].time, end: nodes[nodes.length - 1].time, nodes };
+  }
+  const time = note.tick * secondsPerTick;
+  const head = placedPoint(time, note.x, pages);
+  const tail = placedPoint(time + note.duration * secondsPerTick, note.x, pages);
+  return { type, time, end: tail.time, head, tail, nodes };
+}
+
+function chainNodesOf(note) {
+  if (!note.nodes) {
+    return [];
+  }
+  return note.nodes;
+}
+
+function placedPoint(time, x, pages) {
+  const pageIndex = pageIndexAt(time, pages);
+  return { time, x, pageIndex, y: scanY(time, pages[pageIndex]) };
+}
+
+function pageIndexAt(time, pages) {
+  const index = pages.findIndex((page) => time >= page.start && time < page.end);
+  if (index >= 0) {
+    return index;
+  }
+  return Math.max(0, pages.length - 1);
+}
+
+function scanY(time, page) {
+  const phase = Math.min(1, Math.max(0, (time - page.start) / (page.end - page.start)));
+  if (page.direction === -1) {
+    return phase;
+  }
+  return 1 - phase;
+}
+
+// ── Drawing ──────────────────────────────────────────────────────────────────
+
+function draw() {
+  const time = audio.currentTime;
+  drawChart(document.getElementById("model-canvas"), state.modelChart, time);
+  if (state.humanChart) {
+    drawChart(document.getElementById("human-canvas"), state.humanChart, time);
+  }
+  document.getElementById("clock").textContent = `${time.toFixed(1)} s`;
+  requestAnimationFrame(draw);
+}
+
+function drawChart(canvas, chart, time) {
+  const view = prepareView(canvas);
+  if (!chart || chart.pages.length === 0) {
+    return;
+  }
+  const pageIndex = pageIndexAt(time, chart.pages);
+  const visible = chart.notes.filter((note) => isVisible(note, pageIndex, time));
+  visible.forEach((note) => drawNote(view, note, pageIndex, time));
+  drawScanLine(view, scanY(time, chart.pages[pageIndex]), chart.pages[pageIndex].direction);
+}
+
+function prepareView(canvas) {
+  const scale = Math.max(1, window.devicePixelRatio);
+  canvas.width = canvas.clientWidth * scale;
+  canvas.height = canvas.clientHeight * scale;
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  const radius = Math.max(9, Math.min(canvas.width, canvas.height) * 0.035);
+  return { context, width: canvas.width, height: canvas.height, radius };
+}
+
+function toScreen(view, x, y) {
+  const usableHeight = view.height * (1 - 2 * PLAYFIELD_PADDING);
+  return { left: x * view.width, top: view.height * PLAYFIELD_PADDING + y * usableHeight };
+}
+
+// The current page's notes, the next page's notes faintly, and just-hit notes fading out.
+function isVisible(note, pageIndex, time) {
+  const startPage = firstPageOf(note);
+  if (note.end < time - HIT_FADE_SECONDS) {
+    return false;
+  }
+  return startPage === pageIndex || startPage === pageIndex + 1 || (note.time <= time && note.end >= time - HIT_FADE_SECONDS);
+}
+
+function firstPageOf(note) {
+  if (note.type === "chain") {
+    return note.nodes[0].pageIndex;
+  }
+  return note.head.pageIndex;
+}
+
+function noteAlpha(note, pageIndex, time) {
+  if (firstPageOf(note) > pageIndex) {
+    return NEXT_PAGE_ALPHA;
+  }
+  if (note.end < time) {
+    return Math.max(0, 1 - (time - note.end) / HIT_FADE_SECONDS);
+  }
+  return 1;
+}
+
+function drawNote(view, note, pageIndex, time) {
+  view.context.globalAlpha = noteAlpha(note, pageIndex, time);
+  const color = getComputedStyle(document.documentElement).getPropertyValue(`--${note.type}`);
+  const flashing = time >= note.time && time - note.time < FLASH_SECONDS;
+
+  if (note.type === "chain") {
+    drawChain(view, note, color, time);
+  } else if (note.type === "hold") {
+    drawHold(view, note, color, flashing);
+  } else if (note.type === "flick") {
+    drawFlick(view, toScreen(view, note.head.x, note.head.y), view.radius, color, flashing);
+  } else {
+    drawCircle(view, toScreen(view, note.head.x, note.head.y), view.radius, color, flashing);
+  }
+  view.context.globalAlpha = 1;
+}
+
+function headColor(color, flashing) {
+  if (flashing) {
+    return "#ffffff";
+  }
+  return color;
+}
+
+function drawCircle(view, point, radius, color, flashing) {
+  view.context.beginPath();
+  view.context.arc(point.left, point.top, radius, 0, Math.PI * 2);
+  view.context.fillStyle = headColor(color, flashing);
+  view.context.fill();
+}
+
+function drawFlick(view, point, radius, color, flashing) {
+  const context = view.context;
+  context.fillStyle = headColor(color, flashing);
+  context.beginPath();
+  context.moveTo(point.left, point.top - radius);
+  context.lineTo(point.left + radius, point.top);
+  context.lineTo(point.left, point.top + radius);
+  context.lineTo(point.left - radius, point.top);
+  context.fill();
+  context.font = `${radius * 1.3}px system-ui`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText("‹", point.left - radius * 1.8, point.top);
+  context.fillText("›", point.left + radius * 1.8, point.top);
+}
+
+// The tail runs along the scan line's path from the head to the release, up to the page edge.
+function drawHold(view, note, color, flashing) {
+  const head = toScreen(view, note.head.x, note.head.y);
+  let tailY = note.tail.y;
+  if (note.tail.pageIndex !== note.head.pageIndex) {
+    tailY = edgeTowardsTail(note);
+  }
+  const tail = toScreen(view, note.head.x, tailY);
+  view.context.fillStyle = color;
+  view.context.globalAlpha *= 0.45;
+  view.context.fillRect(head.left - view.radius * 0.45, Math.min(head.top, tail.top), view.radius * 0.9, Math.abs(tail.top - head.top));
+  view.context.globalAlpha /= 0.45;
+  drawCircle(view, head, view.radius, color, flashing);
+}
+
+function edgeTowardsTail(note) {
+  if (note.tail.y >= note.head.y) {
+    return 0;
+  }
+  return 1;
+}
+
+function drawChain(view, note, color, time) {
+  const points = note.nodes.map((node) => toScreen(view, node.x, node.y));
+  view.context.strokeStyle = color;
+  view.context.lineWidth = view.radius * 0.35;
+  view.context.beginPath();
+  points.forEach((point, index) => connectChainPoint(view.context, point, index, note.nodes));
+  view.context.stroke();
+  points.forEach((point, index) => {
+    const flashing = time >= note.nodes[index].time && time - note.nodes[index].time < FLASH_SECONDS;
+    drawCircle(view, point, chainNodeRadius(view, index), color, flashing);
+  });
+}
+
+// Nodes on different pages are not joined: the scan line folds back between them.
+function connectChainPoint(context, point, index, nodes) {
+  if (index === 0 || nodes[index].pageIndex !== nodes[index - 1].pageIndex) {
+    context.moveTo(point.left, point.top);
+    return;
+  }
+  context.lineTo(point.left, point.top);
+}
+
+function chainNodeRadius(view, index) {
+  if (index === 0) {
+    return view.radius;
+  }
+  return view.radius * 0.55;
+}
+
+function drawScanLine(view, y, direction) {
+  const line = toScreen(view, 0, y);
+  view.context.fillStyle = "#e6e8eb";
+  view.context.fillRect(0, line.top - 1.5, view.width, 3);
+  view.context.font = `${view.radius}px system-ui`;
+  view.context.textAlign = "right";
+  view.context.textBaseline = "middle";
+  let arrow = "▲";
+  if (direction === -1) {
+    arrow = "▼";
+  }
+  view.context.fillText(arrow, view.width - 6, line.top - view.radius);
+}
+
+// ── Controls ─────────────────────────────────────────────────────────────────
+
+function togglePlayback() {
+  if (audio.paused) {
+    audio.play();
+    return;
+  }
+  audio.pause();
+}
+
+audio.onplay = () => { document.getElementById("play").textContent = "❚❚ Pause"; };
+audio.onpause = () => { document.getElementById("play").textContent = "▶ Play"; };
+document.getElementById("play").onclick = togglePlayback;
+document.addEventListener("keydown", (event) => {
+  if (event.code !== "Space") {
+    return;
+  }
+  event.preventDefault();
+  togglePlayback();
+});
+stepSlider.oninput = () => {
+  followNewest.checked = false;
+  loadStep(Number(stepSlider.value));
+};
+
+start();
+</script>
+</body>
+</html>
